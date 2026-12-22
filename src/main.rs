@@ -714,12 +714,21 @@ impl Stage {
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
-                    // Where the cursor is known everywhere, leaving her
-                    // surface means nothing. She may be crossing with it.
+                    // A swing too fast for her shakes her off, unless it
+                    // takes her to another monitor. KWin reports the cursor
+                    // a little late, so look ahead.
+                    let ahead = self.pet.brain.cursor_velocity * Vec2::new(1., -1.) * 0.05;
+                    let ahead = ahead * self.view.scale;
+                    let holds = |d: &Desktop| {
+                        d.has_global_cursor()
+                            && (self.pet.brain.act != brain::Action::Hang
+                                || d.cursor_position()
+                                    .is_some_and(|p| d.beyond(p) || d.beyond(p + ahead)))
+                    };
                     if !self
                         .desktop
                         .as_ref()
-                        .is_some_and(|d| d.pressed || d.carried || d.has_global_cursor())
+                        .is_some_and(|d| d.pressed || d.carried || holds(d))
                     {
                         self.touch.cancel(&mut self.pet, t);
                     }

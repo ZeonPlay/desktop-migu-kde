@@ -430,6 +430,16 @@ impl Desktop {
         Some(at)
     }
 
+    /// Whether another monitor she can be carried to has this point.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn beyond(&self, p: Vec2) -> bool {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().beyond(p);
+        }
+        false
+    }
+
     pub fn cursor_position(&self) -> Option<Vec2> {
         platform::cursor(&self.state, &self.area())
     }
