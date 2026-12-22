@@ -12,7 +12,6 @@ use std::{
 };
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
-    event_loop::ActiveEventLoop,
     monitor::MonitorHandle,
     window::{Window, WindowAttributes},
 };
@@ -184,10 +183,15 @@ impl Connection {
         self.cardinals(window, property).contains(&state)
     }
 
-    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+    fn attributes(&self, window: Xid) -> Option<XWindowAttributes> {
         let mut attributes = unsafe { core::mem::zeroed::<XWindowAttributes>() };
         let found = unsafe { XGetWindowAttributes(self.0, window, &mut attributes) };
-        (found != 0 && attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
+        (found != 0).then_some(attributes)
+    }
+
+    fn visible_size(&self, window: Xid) -> Option<(i32, i32)> {
+        let attributes = self.attributes(window)?;
+        (attributes.map_state == IS_VIEWABLE && attributes.override_redirect == 0)
             .then_some((attributes.width, attributes.height))
     }
 
@@ -248,6 +252,59 @@ impl Drop for Connection {
     }
 }
 
+// Before Mesa 24.0.2, lavapipe always sent 24-bit XPutImage requests.
+// X11 rejects those with BadMatch on our 32-bit transparent window.
+fn needs_x11_gl(info: &wgpu::AdapterInfo) -> bool {
+    if info.backend != wgpu::Backend::Vulkan
+        || info.device_type != wgpu::DeviceType::Cpu
+        || info.driver != "llvmpipe"
+    {
+        return false;
+    }
+    let Some(version) = info.driver_info.strip_prefix("Mesa ") else {
+        return false;
+    };
+    let mut numbers = version.split(['.', '-', ' ']).map(str::parse::<u32>);
+    match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch))) => (major, minor, patch) < (24, 0, 2),
+        _ => false,
+    }
+}
+
+pub fn x11_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    adapter: wgpu::Adapter,
+) -> anyhow::Result<wgpu::Adapter> {
+    if !needs_x11_gl(&adapter.get_info()) {
+        return Ok(adapter);
+    }
+    instance
+        .enumerate_adapters(wgpu::Backends::GL)
+        .into_iter()
+        .find(|gl| gl.is_surface_supported(surface))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "X11 transparency needs Mesa EGL/OpenGL or Mesa 24.0.2+. Try --windowed"
+            )
+        })
+}
+
+// wgpu's GL backend only advertises Opaque, but Mesa EGL preserves the
+// alpha channel on an ARGB X11 visual. Never accept a 24-bit window here.
+pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::CompositeAlphaMode> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let info = adapter.get_info();
+    if info.backend != wgpu::Backend::Gl || !info.driver_info.contains("Mesa ") {
+        return None;
+    }
+    let RawWindowHandle::Xlib(handle) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let attributes = with_connection(|c| c.attributes(handle.window))??;
+    (attributes.depth == 32).then_some(wgpu::CompositeAlphaMode::Opaque)
+}
+
 fn x11_available() -> bool {
     with_connection(|connection| {
         let atom = connection.atom(&format!("_NET_WM_CM_S{}", connection.screen()));
@@ -262,6 +319,9 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     let fallback = WorkArea {
         origin: monitor_origin,
         size: monitor_size,
+        scale: monitor.scale_factor(),
+        screen_origin: monitor_origin,
+        screen_size: monitor_size,
     };
     (monitor_size.width > 0 && monitor_size.height > 0).then(|| {
         with_connection(|connection| {
@@ -286,6 +346,7 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 (Some(width), Some(height)) if width > 0 && height > 0 => WorkArea {
                     origin: PhysicalPosition::new(left, top),
                     size: PhysicalSize::new(width, height),
+                    ..fallback
                 },
                 _ => fallback,
             }
@@ -376,13 +437,7 @@ fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
             else {
                 continue;
             };
-            if right <= 0.
-                || bottom <= 0.
-                || left >= area.size.width as f32
-                || top >= area.size.height as f32
-            {
-                continue;
-            }
+            // Keep off-screen frames so a supporting window can cross displays.
             let fullscreen = connection.state_has(window, states, fullscreen_state);
             let types = connection.cardinals(window, window_type);
             let platform = fullscreen || types.is_empty() || types.contains(&normal);
@@ -450,7 +505,7 @@ fn open_layer() -> anyhow::Result<wayland::Layer> {
     }
 }
 
-pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
+pub(super) fn start() -> Option<State> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
     {
         let layer = match open_layer() {
@@ -460,18 +515,9 @@ pub(super) fn start(el: &ActiveEventLoop) -> Option<(State, WorkArea, f64)> {
                 return None;
             }
         };
-        let (width, height) = layer.physical_size();
-        let dpi = layer.dpi();
-        let area = WorkArea {
-            origin: PhysicalPosition::new(0, 0),
-            size: PhysicalSize::new(width, height),
-        };
-        return Some((State::Wayland(Rc::new(RefCell::new(layer))), area, dpi));
+        return Some(State::Wayland(Rc::new(RefCell::new(layer))));
     }
-    let monitor = el.primary_monitor()?;
-    let area = x11_work_area(&monitor)?;
-    let dpi = monitor.scale_factor();
-    Some((State::X11, area, dpi))
+    Some(State::X11)
 }
 
 pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
@@ -527,38 +573,6 @@ pub(super) fn set_pointer_region(state: &mut State, rects: Option<&[(f32, f32, f
     }
 }
 
-pub(super) fn locate(
-    state: &mut State,
-    area: &WorkArea,
-    window: &Window,
-    p: Vec2,
-    dpi: f64,
-) -> Option<Vec2> {
-    match state {
-        State::X11 => {
-            if (window.scale_factor() - dpi).abs() > 0.001 {
-                return x11_cursor(area);
-            }
-            let corner = window.inner_position().ok()?;
-            let origin = area.origin;
-            Some(p + Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
-        }
-        State::Wayland(layer) => layer.borrow_mut().locate_window_point(p, dpi),
-    }
-}
-
-pub(super) fn cursor_in(state: &State, area: &WorkArea, window: &Window) -> Option<Vec2> {
-    match state {
-        State::X11 => {
-            let cursor = x11_cursor(area)?;
-            let corner = window.inner_position().ok()?;
-            let origin = area.origin;
-            Some(cursor - Vec2::new((corner.x - origin.x) as f32, (corner.y - origin.y) as f32))
-        }
-        State::Wayland(_) => None,
-    }
-}
-
 pub(super) fn watches_lesson(state: &State) -> bool {
     matches!(state, State::X11)
 }
@@ -574,19 +588,19 @@ pub(super) fn layer(state: &State) -> Option<Rc<RefCell<wayland::Layer>>> {
     }
 }
 
-pub(super) fn begin_handover(state: &mut State) {
+pub(super) fn begin_handover(state: &State) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().begin_handover();
     }
 }
 
-pub(super) fn end_handover(state: &mut State) {
+pub(super) fn end_handover(state: &State) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().end_handover();
     }
 }
 
-pub(super) fn set_cursor_override(state: &mut State, pos: Vec2) {
+pub(super) fn set_cursor_override(state: &State, pos: Vec2) {
     if let State::Wayland(layer) = state {
         layer.borrow_mut().set_cursor_override(Some(pos));
     }
@@ -604,5 +618,39 @@ pub(super) fn has_global_cursor(state: &State) -> bool {
     match state {
         State::X11 => true,
         State::Wayland(layer) => layer.borrow().has_global_cursor(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_old_lavapipe_needs_the_x11_workaround() {
+        let mut info = wgpu::AdapterInfo {
+            name: "llvmpipe (LLVM 15.0.7, 256 bits)".into(),
+            vendor: 0x10005,
+            device: 0,
+            device_type: wgpu::DeviceType::Cpu,
+            driver: "llvmpipe".into(),
+            driver_info: "Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)".into(),
+            backend: wgpu::Backend::Vulkan,
+        };
+        assert!(needs_x11_gl(&info));
+        for version in ["Mesa 24.0.1", "Mesa 22.3.6"] {
+            info.driver_info = version.into();
+            assert!(needs_x11_gl(&info));
+        }
+        for version in ["Mesa 24.0.2", "Mesa 25.2.8", "Mesa unknown", ""] {
+            info.driver_info = version.into();
+            assert!(!needs_x11_gl(&info));
+        }
+        info.driver_info = "Mesa 23.2.1".into();
+        info.backend = wgpu::Backend::Gl;
+        assert!(!needs_x11_gl(&info));
+        info.backend = wgpu::Backend::Vulkan;
+        info.device_type = wgpu::DeviceType::IntegratedGpu;
+        info.driver = "Intel open-source Mesa driver".into();
+        assert!(!needs_x11_gl(&info));
     }
 }

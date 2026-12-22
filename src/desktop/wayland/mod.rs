@@ -3,7 +3,9 @@
 //! Wayland does not let a client position an ordinary window or pass clicks
 //! through it selectively, so the overlay is its own protocol surface.
 pub mod compositor;
+pub mod input;
 mod kwin;
+mod sampler;
 
 use self::compositor::Compositor;
 use super::Event;
@@ -13,7 +15,7 @@ use glam::Vec2;
 use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
-use std::{cell::RefCell, collections::VecDeque, ffi::c_void, ptr::NonNull, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, ffi::c_void, ptr::NonNull, rc::Rc, time::Instant};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
     backend::WaylandError,
@@ -284,7 +286,15 @@ pub struct Layer {
     handover_hold: bool,
     override_cursor: Option<Vec2>,
     global_cursor: Option<Vec2>,
+    motion: Option<input::PointerInput>,
+    motion_cursor: Option<Vec2>,
+    motion_scale: f32,
+    calib_raw: f32,
+    calib_screen: f32,
+    motion_delta: Vec2,
+    input_warned: bool,
     own_window: Option<compositor::LogicalRect>,
+    window_revision: Option<u64>,
     pending_events: VecDeque<Event>,
 }
 
@@ -454,6 +464,11 @@ impl Layer {
             f64::from(buffer_scale)
         };
         let _ = conn.flush();
+        let motion = if compositor_ipc.supplies_cursor() {
+            None
+        } else {
+            Some(input::PointerInput::new())
+        };
         let mut layer = Self {
             conn,
             queue,
@@ -479,7 +494,15 @@ impl Layer {
             handover_hold: false,
             override_cursor: None,
             global_cursor: None,
+            motion,
+            motion_cursor: None,
+            motion_scale: 1.,
+            calib_raw: 0.,
+            calib_screen: 0.,
+            motion_delta: Vec2::ZERO,
+            input_warned: false,
             own_window: None,
+            window_revision: None,
             pending_events: VecDeque::new(),
         };
         layer.refresh_cursor();
@@ -543,23 +566,57 @@ impl Layer {
             eprintln!("Wayland connection: {error}");
             self.pending_events.push_back(Event::Closed);
         }
+        let now = Instant::now();
+        let raw_delta = self
+            .motion
+            .as_mut()
+            .map(|motion| motion.poll(now))
+            .unwrap_or(Vec2::ZERO);
+        let motion_active = self
+            .motion
+            .as_ref()
+            .is_some_and(input::PointerInput::active);
+        if !self.input_warned
+            && self
+                .motion
+                .as_ref()
+                .is_some_and(input::PointerInput::blocked)
+        {
+            self.input_warned = true;
+            eprintln!(
+                "Desktop Migu: mouse input is not readable for Wayland cursor tracking. \
+                 Run the installer with --input-access."
+            );
+        }
+        self.motion_delta = Vec2::ZERO;
+        let pointer_was_inside = self.pointer_inside;
+        let mut exact_motion = Vec2::ZERO;
         let mut events = Vec::new();
+        let factor = self.dpi as f32;
         while let Some(input) = self.state.input.pop_front() {
-            let factor = self.dpi as f32;
             match input {
                 InputEvent::Enter(x, y) | InputEvent::Motion(x, y) => {
-                    let pos = Vec2::new(x as f32 * factor, y as f32 * factor);
+                    let logical = Vec2::new(x as f32, y as f32);
+                    let pos = logical * factor;
+                    if self.pointer_inside
+                        && let Some(previous) = self.pointer_pos
+                    {
+                        exact_motion += (pos - previous) / factor;
+                    }
+                    self.motion_cursor = Some(logical);
                     self.pointer_pos = Some(pos);
                     self.pointer_inside = true;
                     self.override_cursor = None;
                     events.push(Event::PointerMoved(pos));
                 }
                 InputEvent::Leave => {
-                    self.pointer_inside = false;
-                    if !self.pointer_down {
-                        self.pointer_pos = None;
+                    if self.pointer_inside || self.pointer_down {
+                        self.pointer_inside = false;
+                        if !self.pointer_down {
+                            self.pointer_pos = None;
+                        }
+                        events.push(Event::PointerLeft);
                     }
-                    events.push(Event::PointerLeft);
                 }
                 InputEvent::Button(pressed) => {
                     self.pointer_down = pressed;
@@ -567,6 +624,41 @@ impl Layer {
                     events.push(Event::Button(pressed));
                 }
             }
+        }
+        if motion_active
+            && !pointer_was_inside
+            && self.override_cursor.is_none()
+            && !self.pointer_inside
+            && !self.pointer_down
+            && raw_delta != Vec2::ZERO
+        {
+            let size = Vec2::new(self.logical.0 as f32, self.logical.1 as f32);
+            let base = self.motion_cursor.unwrap_or(size * 0.5);
+            let max = (size - Vec2::ONE).max(Vec2::ZERO);
+            // Raw counts are not pixels. Limit the estimated chase target's
+            // travel, but let the recognizer see the entire relative stroke.
+            self.motion_delta = raw_delta;
+            let step = (raw_delta * self.motion_scale).clamp_length_max(16.);
+            self.motion_cursor = Some((base + step).clamp(Vec2::ZERO, max));
+        }
+        if self.pointer_inside
+            && pointer_was_inside
+            && exact_motion.length() > 0.01
+            && raw_delta.length() > 0.01
+        {
+            self.calib_raw += raw_delta.length();
+            self.calib_screen += exact_motion.length();
+            if self.calib_raw >= 60. && self.calib_screen >= 30. {
+                let ratio = self.calib_screen / self.calib_raw;
+                if (0.02..=20.).contains(&ratio) {
+                    self.motion_scale = self.motion_scale * 0.65 + ratio * 0.35;
+                }
+                self.calib_raw = 0.;
+                self.calib_screen = 0.;
+            }
+        } else if !self.pointer_inside {
+            self.calib_raw = 0.;
+            self.calib_screen = 0.;
         }
         if let Some((serial, width, height)) = self.state.configure.take() {
             self.layer_surface.ack_configure(serial);
@@ -635,6 +727,10 @@ impl Layer {
         if let Some(viewport) = &self.viewport {
             viewport.set_destination(logical.0 as i32, logical.1 as i32);
         }
+        if let Some(cursor) = &mut self.motion_cursor {
+            let size = Vec2::new(logical.0 as f32, logical.1 as f32);
+            *cursor = cursor.clamp(Vec2::ZERO, (size - Vec2::ONE).max(Vec2::ZERO));
+        }
     }
 
     fn refresh_cursor(&mut self) {
@@ -654,6 +750,19 @@ impl Layer {
 
     pub fn has_global_cursor(&self) -> bool {
         self.compositor_ipc.supplies_cursor() && self.global_cursor.is_some()
+    }
+
+    pub fn remote_motion(&self) -> Option<(Vec2, Vec2)> {
+        if self.pointer_inside
+            || self.pointer_down
+            || self.handover_hold
+            || self.override_cursor.is_some()
+            || self.global_cursor.is_some()
+            || !self.motion.as_ref()?.active()
+        {
+            return None;
+        }
+        Some((self.motion_cursor? * self.dpi as f32, self.motion_delta))
     }
 
     pub fn cursor(&self) -> Option<Vec2> {
@@ -685,13 +794,16 @@ impl Layer {
 
     pub fn set_cursor_override(&mut self, cursor: Option<Vec2>) {
         self.override_cursor = cursor;
+        if let Some(cursor) = cursor {
+            self.motion_cursor = Some(cursor / self.dpi as f32);
+        }
     }
 
-    pub fn windows(&mut self) -> Option<Vec<WindowRect>> {
+    fn snapshot_windows(&mut self, seen: Option<u64>) -> Option<(Option<u64>, Vec<WindowRect>)> {
         if !self.compositor_ipc.supports_surfaces() {
             return None;
         }
-        let snapshot = self.compositor_ipc.snapshot(&self.output_name)?;
+        let (revision, snapshot) = self.compositor_ipc.snapshot(&self.output_name, seen)?;
         if let Some(output) = &snapshot.output {
             self.output_origin = output.origin;
             if output.scale > 0. && self.set_scale(output.scale) {
@@ -702,11 +814,16 @@ impl Layer {
         if let Some(cursor) = snapshot.cursor {
             self.global_cursor = Some((cursor - self.output_origin) * self.dpi as f32);
         }
-        Some(compositor::physical_windows(
-            &snapshot,
-            self.output_origin,
-            self.dpi,
+        Some((
+            revision,
+            compositor::physical_windows(&snapshot, self.output_origin, self.dpi),
         ))
+    }
+
+    pub fn windows(&mut self) -> Option<Vec<WindowRect>> {
+        let (revision, windows) = self.snapshot_windows(self.window_revision)?;
+        self.window_revision = revision;
+        Some(windows)
     }
 
     /// Convert a point in the tutorial window's physical pixels into the
@@ -714,7 +831,9 @@ impl Layer {
     /// niri exposes our own window's geometry instead.
     pub fn locate_window_point(&mut self, point: Vec2, window_dpi: f64) -> Option<Vec2> {
         if self.own_window.is_none() && self.compositor_ipc.supports_surfaces() {
-            self.windows();
+            // This one-off lookup supplies the tutorial geometry. Let the
+            // desktop scan consume the same KWin generation afterwards.
+            self.snapshot_windows(None);
         }
         if let Some(cursor) = self.global_cursor {
             return Some(cursor);
