@@ -53,7 +53,7 @@ fn update_item(language: Language, status: Status) -> (String, bool) {
     }
 }
 
-const WEBSITE: &str = "https://migu.mercen.net";
+pub const WEBSITE: &str = "https://migu.mercen.net";
 
 pub(crate) fn open_url(url: &'static str) {
     use std::process::Command;
@@ -272,6 +272,7 @@ mod native {
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
+    use crate::desktop::shell;
     use anyhow::Result;
     use ksni::{
         Icon, MenuItem,
@@ -280,7 +281,7 @@ mod native {
     };
     use std::sync::Mutex;
 
-    struct Item {
+    pub struct Item {
         language: Language,
         settings: Settings,
         start_on_login: bool,
@@ -357,8 +358,11 @@ mod native {
                             ..Default::default()
                         }
                         .into(),
+                        // The Shell extension calls her at login by itself. An
+                        // entry from before it can still be turned off.
                         CheckmarkItem {
                             label: text.start_on_login.into(),
+                            visible: shell::get().is_none() || self.start_on_login,
                             checked: self.start_on_login,
                             activate: Box::new(|item: &mut Self| item.send(Command::ToggleStartup)),
                             ..Default::default()
@@ -376,6 +380,17 @@ mod native {
                 .into(),
                 MenuItem::Separator,
             ];
+            // The same choice as in the panel menu of the extension.
+            if shell::get().is_some() {
+                menu.push(
+                    StandardItem {
+                        label: text.add.into(),
+                        activate: Box::new(|item: &mut Self| item.send(Command::Add)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             if self.multiple {
                 menu.push(
                     StandardItem {
@@ -398,7 +413,43 @@ mod native {
         }
     }
 
-    pub struct Tray(Handle<Item>);
+    pub enum Tray {
+        Item(Handle<Item>),
+        /// GNOME shows no tray icons by itself, so the extension has a menu.
+        Panel(&'static std::sync::Arc<shell::Shell>, Language),
+    }
+
+    fn panel(
+        language: Language,
+        settings: Settings,
+        start_on_login: bool,
+        multiple: bool,
+        status: Status,
+    ) -> Vec<shell::Entry> {
+        let text = language.strings();
+        let item = |id: &str, label: &str, state| (id.into(), label.into(), String::new(), state);
+        let mut menu: Vec<_> = size_options(language, settings.size_percent)
+            .map(|(percent, label, checked)| {
+                let id = format!("{}{percent}", shell::SIZE);
+                (id, label, text.size.into(), i32::from(checked))
+            })
+            .collect();
+        menu.push(item("sound", text.sound, i32::from(settings.sound)));
+        if start_on_login {
+            menu.push(item("startup", text.start_on_login, 1));
+        }
+        menu.extend([
+            item("website", text.website, -1),
+            item("update", &update_item(language, status).0, -1),
+            item("", "", -1),
+            item("add", text.add, -1),
+        ]);
+        if multiple {
+            menu.push(item("remove", text.remove, -1));
+        }
+        menu.push(item("quit", text.quit, -1));
+        menu
+    }
 
     impl Tray {
         pub fn new(
@@ -422,6 +473,7 @@ mod native {
                     })
                 })
                 .collect::<Result<_>>()?;
+            let commands = proxy.clone();
             let item = Item {
                 language,
                 settings,
@@ -431,7 +483,24 @@ mod native {
                 status: Status::Checking,
                 proxy: Mutex::new(proxy),
             };
-            Ok(Self(item.spawn()?))
+            let shell = shell::get();
+            if let Some(shell) = shell {
+                shell.listen(commands)?;
+            }
+            match (item.spawn(), shell) {
+                (Ok(item), _) => Ok(Self::Item(item)),
+                (Err(_), Some(shell)) => {
+                    shell.show_menu(panel(
+                        language,
+                        settings,
+                        start_on_login,
+                        false,
+                        Status::Checking,
+                    ));
+                    Ok(Self::Panel(shell, language))
+                }
+                (Err(e), None) => Err(e.into()),
+            }
         }
 
         pub fn set_state(
@@ -441,12 +510,19 @@ mod native {
             multiple: bool,
             status: Status,
         ) {
-            self.0.update(|item| {
-                item.multiple = multiple;
-                item.settings = settings;
-                item.start_on_login = start_on_login;
-                item.status = status;
-            });
+            match self {
+                Self::Item(item) => {
+                    item.update(|item| {
+                        item.multiple = multiple;
+                        item.settings = settings;
+                        item.start_on_login = start_on_login;
+                        item.status = status;
+                    });
+                }
+                Self::Panel(shell, language) => {
+                    shell.show_menu(panel(*language, settings, start_on_login, multiple, status));
+                }
+            }
         }
     }
 }

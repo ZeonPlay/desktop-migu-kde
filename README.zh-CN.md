@@ -98,6 +98,16 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
 - 请注意 **权限范围**。systemd 的 `uaccess` 会把相关设备的读写权限授予当前活跃的用户帐户。Fufu 只会以只读方式打开设备，不过同一用户运行的其他程序也可以使用这项权限。
 - 要移除规则，请先退出 Fufu，再以 `--remove-input-access` 运行安装程序。如果旧权限仍保留，请重新连接设备或重启系统，然后用 `migu --check-input` 确认。
 
+#### 在 GNOME Wayland 上使用
+
+GNOME 不会告诉应用其他窗口和鼠标的位置，因此需要一个小型 Shell 扩展。安装应用后，在仓库根目录运行以下命令，然后重新登录。面向 GNOME 46 及以上版本。
+
+```sh
+tools/install-gnome.sh
+```
+
+打开扩展后 Fufu 会出现，关闭后会消失，登录时也会一起启动。如果没有显示托盘图标的扩展，菜单会出现在顶栏。扩展只提供鼠标和窗口的位置，不会发送标题或内容，但同一会话中的其他程序也能读取这些位置。
+
 Linux 桌面模式在不同合成器上的支持范围不同。
 
 | 会话 | 桌面模式 |
@@ -105,6 +115,7 @@ Linux 桌面模式在不同合成器上的支持范围不同。
 | niri | 使用 wlr-layer-shell 覆盖层运行。通过 niri IPC 读取窗口的位置和开关状态。能够读取指针设备时，即使在空白桌面上也可以通过晃动鼠标呼唤 Fufu。 |
 | Hyprland | 使用 wlr-layer-shell 覆盖层和 Hyprland IPC 读取窗口位置、全局鼠标位置和全屏状态。桌面模式完整可用。 |
 | KDE Plasma 6 Wayland | 通过 KWin 脚本读取窗口位置和全局鼠标位置。脚本仅在 Fufu 运行期间启用。她会站在面板上方，桌面模式完整可用。 |
+| GNOME Wayland | 通过 Shell 扩展读取窗口位置和全局鼠标位置，并在 Xwayland 上运行。也可以用扩展呼唤或送走 Fufu。没有扩展时会以窗口模式打开。 |
 | X11 | 在带有合成器和 EWMH 窗口管理器的 X11 环境中可用。 |
 | 其他 Wayland | 支持 wlr-layer-shell 时，会在面板预留区域之外的桌面上运行。若有指针设备读取权限，可以在空白桌面上通过晃动鼠标呼唤 Fufu，但无法读取窗口位置和全局鼠标位置，因此她只会在底部活动。没有 wlr-layer-shell 时会以窗口模式打开。 |
 

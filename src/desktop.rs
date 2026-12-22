@@ -164,7 +164,7 @@ pub fn requested() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{launch_count, start_over, x11_adapter, x11_gl_alpha};
+pub use linux::{launch_count, shell, start_over, x11_adapter, x11_gl_alpha};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 
@@ -354,6 +354,14 @@ impl Desktop {
     /// Whether the platform knows the pointer position everywhere on screen.
     pub fn has_global_cursor(&self) -> bool {
         platform::has_global_cursor(&self.state)
+    }
+
+    /// Keep the next answer about the mouse and windows fresh.
+    pub fn watch(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(shell) = shell::get() {
+            shell.watch();
+        }
     }
 
     /// Where the hand carrying her is, and whether it still holds on.

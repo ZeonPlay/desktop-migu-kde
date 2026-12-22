@@ -97,6 +97,16 @@ On compositors such as niri that don’t expose global cursor coordinates, Migu 
 - **Device permissions matter.** systemd’s `uaccess` grants the active user read and write access to those devices. Migu opens them read-only, but other programs running under the same account can use those permissions too.
 - To remove the rule, quit Migu and run the installer with `--remove-input-access`. If access persists, reconnect the device or restart your system, then check again with `migu --check-input`.
 
+#### Migu on GNOME Wayland
+
+GNOME doesn’t tell apps where the cursor and other windows are, so Migu needs a small Shell extension. Install the app, run this from the repository root, then log out and back in. It targets GNOME 46 or later.
+
+```sh
+tools/install-gnome.sh
+```
+
+Turn the extension on to call Migu and off to send her away. It also starts her at login. If no extension shows tray icons, her menu appears in the top bar. The extension reports only cursor and window positions, never titles or contents, but other programs in your session can read those positions too.
+
 Linux desktop features depend on your compositor.
 
 | Session | Desktop support |
@@ -104,6 +114,7 @@ Linux desktop features depend on your compositor.
 | niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. With access to a pointing device, she responds to cursor shakes over an empty desktop. |
 | Hyprland | Full desktop support. Migu uses wlr-layer-shell and Hyprland IPC to track windows, global cursor coordinates and full-screen state. |
 | KDE Plasma 6 on Wayland | Full desktop support, including standing on panels. A KWin script reads window positions and global cursor coordinates while Migu is running. |
+| GNOME on Wayland | Runs on Xwayland beside a Shell extension that reads window positions and global cursor coordinates. The extension also calls Migu and sends her away. Without it, she opens in a window. |
 | X11 | Requires a compositor and an EWMH-compatible window manager. |
 | Other Wayland sessions | With wlr-layer-shell, Migu plays on the floor and stays clear of space reserved for panels. She can respond to shakes over an empty desktop with pointing device access, but cannot read window positions or global cursor coordinates. Without wlr-layer-shell, she opens in a window. |
 

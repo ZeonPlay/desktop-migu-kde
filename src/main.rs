@@ -492,6 +492,11 @@ impl Stage {
             .or_else(|| desktop.cursor_position());
         let at = at.map(|p| desktop.follow(window, now, p).unwrap_or(p));
         home.set_visible(true);
+        // An X11 window manager ignores the level of a window it has not seen.
+        #[cfg(target_os = "linux")]
+        if let Some(window) = home.winit_window() {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
         let pane = std::mem::replace(&mut self.pane, home);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
@@ -633,6 +638,10 @@ impl Stage {
     // Native mouse events stop as soon as the surface passes clicks through.
     // Sample position only, so a wave in empty space can still summon Migu.
     fn poll_desktop(&mut self) -> Result<()> {
+        let waiting = self.waiting.as_ref().map(|(_, desktop)| desktop);
+        if let Some(desktop) = self.desktop.as_ref().or(waiting) {
+            desktop.watch();
+        }
         self.carry();
         self.watch_lesson();
         let Some(desktop) = &mut self.desktop else {
@@ -1484,6 +1493,12 @@ fn main() -> Result<()> {
             } else {
                 ActivationPolicy::Regular
             });
+    }
+    #[cfg(target_os = "linux")]
+    if desktop::requested() && desktop::shell::get().is_some() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // Wayland has no way to place her or keep her on top. Xwayland does.
+        builder.with_x11();
     }
     let event_loop = builder.build()?;
     #[cfg(target_os = "macos")]
