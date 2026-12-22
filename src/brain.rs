@@ -375,8 +375,8 @@ impl Brain {
 
     fn step_off(&mut self) {
         let speed = self.speed;
-        // The way to another screen may lead off a window.
-        let onward = self.chase_active && self.clock - self.called_away < 0.5;
+        // The way to another screen may lead off a window, on either side.
+        let onward = self.chase_active && self.clock - self.called_away < 11.;
         if self.act == Hop {
             self.y += hop_height(self.t);
         }
@@ -654,6 +654,7 @@ impl Brain {
                 self.efforts = 0;
                 self.chase_active = true;
                 self.chase_until = self.clock + 11.;
+                self.called_away = f32::NEG_INFINITY;
                 self.mood.attention = 1.;
                 self.mood.curiosity = 1.;
                 self.next_meet = self.clock + 9.;
