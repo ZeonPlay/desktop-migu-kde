@@ -105,7 +105,7 @@ GNOME doesn’t tell apps where the cursor and other windows are, so Migu needs 
 tools/install-gnome.sh
 ```
 
-Turn the extension on to call Migu and off to send her away. It also starts her at login. If no extension shows tray icons, her menu appears in the top bar. The extension reports only cursor and window positions, never titles or contents, but other programs in your session can read those positions too.
+Turn the extension on to call Migu and off to send her away. It also starts her at login. If no extension shows tray icons, her menu appears in the top bar. The extension reports only cursor and window positions, never titles or contents. It answers only the installed app, so a build that isn’t installed opens in a window. This isn’t a complete barrier against other programs running as the same user.
 
 Linux desktop features depend on your compositor.
 
