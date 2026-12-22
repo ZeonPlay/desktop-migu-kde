@@ -27,11 +27,7 @@ The tutorial opens on your first launch. Pick Migu up at the end to bring her on
 
 ### Updates
 
-Click the Migu icon in the menu bar or system tray to see your current version. The app checks [GitHub Releases](https://github.com/mercen-lee/desktop-migu/releases/latest) for the latest stable release at launch and every 12 hours after that. If the check fails, it retries in an hour. You can also check again from the menu.
-
-When a new version appears, choose **Update to vX.Y.Z and Restart**. The app downloads the archive only when you click. It checks the file size, SHA-256 digest and publisher’s signature before replacing the app. Your settings carry over. If verification fails, the current app keeps running.
-
-The menu offers **Open Download Page** if the installed app lacks the publisher’s public key, the release lacks a matching archive or signature, or the app cannot write to its installation folder. This also applies if your system lacks OpenSSH’s `ssh-keygen -Y verify` command. On Linux, the updater uses `curl`, `tar`, `sha256sum` and `ssh-keygen`.
+Click the Migu icon in the system tray to see your current version. This fork checks [its own releases](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest) at launch and every 12 hours after that. When a new version appears, **Open Download Page** takes you to the new AppImage. Nothing is downloaded or replaced on its own.
 
 ## Playing with Migu
 

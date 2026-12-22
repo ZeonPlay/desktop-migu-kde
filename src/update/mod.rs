@@ -14,8 +14,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const VERSION: &str = env!("MIGU_VERSION");
-const RELEASES: &str = "https://github.com/mercen-lee/desktop-migu/releases/latest";
+/// This fork adds its own release number. Raise it together with the tag.
+pub const VERSION: &str = concat!(env!("MIGU_VERSION"), "-kde.4");
+/// X.Y.Z, then the fork's number or 0.
+pub type Version = [u32; 4];
+const RELEASES: &str = "https://github.com/ZeonPlay/desktop-migu-kde/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(60 * 60);
 pub(crate) const COUNT: &str = "MIGU_UPDATED_COUNT";
@@ -69,8 +72,8 @@ pub enum Status {
     #[default]
     Checking,
     Current,
-    Available([u32; 3]),
-    Manual([u32; 3]),
+    Available(Version),
+    Manual(Version),
     Installing,
     CheckFailed,
     InstallFailed,
