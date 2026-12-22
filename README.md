@@ -1,10 +1,9 @@
 # Desktop Migu
 
-> **KDE Plasma fork.** This fork makes desktop mode work fully on KDE Plasma 6 with Wayland. It builds on [nuarthy/desktop-migu-linux](https://github.com/nuarthy/desktop-migu-linux), which added Linux support to [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu).
+> **KDE Plasma fork.** Support for KDE Plasma 6 on Wayland started here and is now part of [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu). This fork follows the original and adds a ready-made AppImage. Linux support began in [nuarthy/desktop-migu-linux](https://github.com/nuarthy/desktop-migu-linux).
 >
-> - She notices the pointer anywhere on screen, sits on windows and follows them, stands on top of Plasma's panels, and steps aside for fullscreen apps.
+> - On Plasma she notices the pointer anywhere on screen, sits on windows and follows them, stands on top of the panels, and steps aside for fullscreen apps.
 > - KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only. No titles or window contents, and no change to your KDE settings.
-> - She survives a disconnected monitor, no longer crashes on exit under Wayland, and needs far less CPU.
 >
 > **[Download the AppImage](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest)**, make it executable and open it. Use her tray icon to mute or quit. To build it yourself, run `cargo run --release --locked` or `tools/package-appimage.sh`.
 >
