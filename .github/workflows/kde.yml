@@ -1,0 +1,59 @@
+name: KDE build
+
+# Only builds and tests. Releases of this fork are published by hand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: AppImage
+    # An old glibc keeps the AppImage usable on most distributions.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage
+          echo "46fdd785094c7f6e545b61afcfb0f3d98d8eab243f644b4b17698c01d06083d1  $RUNNER_TEMP/appimagetool" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/appimagetool"
+      - name: Package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          APPIMAGETOOL="$RUNNER_TEMP/appimagetool" tools/package-appimage.sh
+          cd dist && sha256sum Desktop-Migu-x86_64.AppImage | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/Desktop-Migu-x86_64.AppImage
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+
+  other-systems:
+    name: Test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked

@@ -6,7 +6,9 @@
 > - KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only. No titles or window contents, and no change to your KDE settings.
 > - She survives a disconnected monitor, no longer crashes on exit under Wayland, and needs far less CPU.
 >
-> Build and run it with `cargo run --release --locked`, or make an AppImage with `tools/package-appimage.sh`. Use her tray icon to mute or quit.
+> **[Download the AppImage](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest)**, make it executable and open it. Use her tray icon to mute or quit. To build it yourself, run `cargo run --release --locked` or `tools/package-appimage.sh`.
+>
+> All credit for Migu goes to the original author Mercen, designer Yomene and modeler BlueCu. See [CREDITS](CREDITS.md).
 
 <img align="right" src="web/public/images/still.png" alt="앉아 있는 밐빵이" width="160">
 
