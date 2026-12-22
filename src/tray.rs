@@ -28,8 +28,13 @@ fn size_options(language: Language, current: u16) -> impl Iterator<Item = (u16, 
         .map(move |(percent, name)| (percent, format!("{name} ({percent}%)"), percent == current))
 }
 
-fn version_text(version: [u32; 3]) -> String {
-    format!("{}.{}.{}", version[0], version[1], version[2])
+fn version_text([major, minor, patch, fork]: update::Version) -> String {
+    let base = format!("{major}.{minor}.{patch}");
+    if fork == 0 {
+        base
+    } else {
+        format!("{base}-kde.{fork}")
+    }
 }
 
 fn update_item(language: Language, status: Status) -> (String, bool) {
@@ -489,7 +494,7 @@ mod tests {
 
     #[test]
     fn update_rows_explain_the_state_and_only_enable_actions() {
-        let newest = [2, 4, 6];
+        let newest = [2, 4, 6, 0];
         for language in Language::ALL {
             let checking = update_item(language, Status::Checking);
             let current = update_item(language, Status::Current);

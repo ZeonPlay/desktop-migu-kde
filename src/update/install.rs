@@ -98,7 +98,7 @@ impl Prepared {
     }
 }
 
-fn extract(archive: &Path, output: &Path, _version: [u32; 3]) -> Result<PathBuf> {
+fn extract(archive: &Path, output: &Path, _version: super::Version) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     let member = "Desktop Migu.app";
     #[cfg(windows)]
@@ -118,7 +118,7 @@ fn extract(archive: &Path, output: &Path, _version: [u32; 3]) -> Result<PathBuf>
     let candidate = output.join(member);
     #[cfg(target_os = "macos")]
     {
-        let [major, minor, patch] = _version;
+        let [major, minor, patch, ..] = _version;
         let version = format!("{major}.{minor}.{patch}");
         ensure!(candidate.symlink_metadata()?.is_dir(), "Missing app bundle");
         for (key, expected) in [

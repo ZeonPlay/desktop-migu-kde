@@ -4,15 +4,15 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-const API: &str = "https://api.github.com/repos/mercen-lee/desktop-migu/releases/latest";
-const DOWNLOAD_ROOT: &str = "https://github.com/mercen-lee/desktop-migu/releases/download";
+const API: &str = "https://api.github.com/repos/ZeonPlay/desktop-migu-kde/releases/latest";
+const DOWNLOAD_ROOT: &str = "https://github.com/ZeonPlay/desktop-migu-kde/releases/download";
 const MAX_METADATA: usize = 256 * 1024;
 const MAX_SIGNATURE: u64 = 4096;
 const MAX_ASSET: u64 = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(super) struct Release {
-    pub(super) version: [u32; 3],
+    pub(super) version: super::Version,
     pub(super) package: Option<Package>,
 }
 
@@ -193,14 +193,16 @@ fn find(assets: &[Value], tag: &str, asset_name: &str, max_size: u64) -> Result<
     }))
 }
 
-fn version(text: &str) -> Result<[u32; 3]> {
+fn version(text: &str) -> Result<super::Version> {
     let text = text.strip_prefix('v').unwrap_or(text);
-    let fields: Vec<_> = text.split('.').collect();
+    let (text, fork) = text.split_once("-kde.").unwrap_or((text, "0"));
+    let mut fields: Vec<_> = text.split('.').collect();
+    fields.push(fork);
     ensure!(
-        fields.len() == 3 && fields.iter().all(|field| !field.is_empty()),
+        fields.len() == 4 && fields.iter().all(|field| !field.is_empty()),
         "must be X.Y.Z"
     );
-    let mut numbers = [0; 3];
+    let mut numbers = [0; 4];
     for (number, field) in numbers.iter_mut().zip(fields) {
         ensure!(
             field.bytes().all(|byte| byte.is_ascii_digit()),
@@ -293,7 +295,7 @@ mod tests {
             .push(asset(tag, &format!("{name}.sig"), &digest));
         let parse_release = |data: &Value| parse(&serde_json::to_vec(data).unwrap(), name, "0.9.0");
         let found = parse_release(&data).unwrap().unwrap();
-        assert_eq!(found.version, [1, 0, 0]);
+        assert_eq!(found.version, [1, 0, 0, 0]);
         assert_eq!(found.package.unwrap().archive.digest, "1".repeat(64));
         data["assets"][1]["size"] = Value::from(1_000_000);
         assert!(parse_release(&data).is_err());
@@ -350,9 +352,36 @@ mod tests {
     }
 
     #[test]
+    fn each_release_of_the_fork_follows_the_last() {
+        let newer = |tag, current| {
+            parse(
+                &metadata(tag, asset(tag, "x", "")),
+                "Desktop-Migu-test.zip",
+                current,
+            )
+            .unwrap()
+            .is_some()
+        };
+        assert!(newer("v0.1.0-kde.10", "0.1.0-kde.9"));
+        assert!(newer("v0.2.0-kde.1", "0.1.0-kde.9"));
+        assert!(!newer("v0.1.0-kde.3", "0.1.0-kde.4"));
+        assert!(!newer("v0.1.0-kde.4", "0.1.0-kde.4"));
+    }
+
+    #[test]
     fn tags_are_numeric_semver_triplets() {
-        assert_eq!(version("v12.3.4").unwrap(), [12, 3, 4]);
-        for bad in ["1.2", "v1.2.3.4", "v1.2.x", "v1.-2.3", "v1.2.3-rc1"] {
+        assert_eq!(version("v12.3.4").unwrap(), [12, 3, 4, 0]);
+        assert_eq!(version("v12.3.4-kde.5").unwrap(), [12, 3, 4, 5]);
+        version(super::super::VERSION).unwrap();
+        for bad in [
+            "1.2",
+            "v1.2.3.4",
+            "v1.2.x",
+            "v1.-2.3",
+            "v1.2.3-rc1",
+            "v1.2-kde.3",
+            "v1.2.3-kde.",
+        ] {
             assert!(version(bad).is_err(), "{bad}");
         }
     }
