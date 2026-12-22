@@ -714,10 +714,12 @@ impl Stage {
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
+                    // Where the cursor is known everywhere, leaving her
+                    // surface means nothing. She may be crossing with it.
                     if !self
                         .desktop
                         .as_ref()
-                        .is_some_and(|d| d.pressed || d.carried)
+                        .is_some_and(|d| d.pressed || d.carried || d.has_global_cursor())
                     {
                         self.touch.cancel(&mut self.pet, t);
                     }
