@@ -449,6 +449,22 @@ impl Stage {
         self.seen = self.start.elapsed().as_secs_f32();
         self.pane.request_redraw();
     }
+    /// Start at the edge she ran through, which is behind her now.
+    fn arrive(&mut self, side: f32) {
+        let brain = &self.pet.brain;
+        self.pet
+            .relocate(Vec2::new(-side * brain.edge() - brain.x, 0.));
+        // Unlike her, the cursor did not jump.
+        if let Some(desktop) = &self.desktop {
+            if let (Some(from), Some(pos)) = (self.pet.brain.pointer, desktop.cursor_position()) {
+                let to = self.view.world(pos);
+                self.pet.pointer.relocate(to - from);
+                self.pet.brain.pointer = Some(to);
+            }
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+        }
+        self.pet.pose(&self.rig);
+    }
     fn set_size(&mut self, percent: u16) {
         if self.settings.size_percent == percent || !settings::SIZES.contains(&percent) {
             return;
@@ -649,7 +665,12 @@ impl Stage {
         } else if self.pet.brain.act == brain::Action::Hang {
             desktop.cursor_position()
         } else {
-            desktop.cursor()
+            desktop.cursor().or_else(|| {
+                // She has been called and can still get there.
+                desktop
+                    .cursor_position()
+                    .filter(|&pos| self.pet.brain.chase_active && desktop.doorway(pos).is_some())
+            })
         };
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
@@ -836,6 +857,22 @@ impl Stage {
             desktop.scan(now, true);
             switched = true;
         }
+        // Called from the next screen, she runs up to the edge and goes on
+        // from the other side of it.
+        let mut arrival = None;
+        if !switched
+            && self.pet.brain.chase_active
+            && let Some(pos) = desktop.cursor_position()
+            && let Some(side) = desktop.doorway(pos)
+        {
+            self.pet.brain.run_on(2.);
+            if self.pet.brain.at_edge(side) && desktop.step_over(now, pos) {
+                self.pet.brain.run_on(11.);
+                desktop.scan(now, false);
+                arrival = Some(side);
+                switched = true;
+            }
+        }
         if fullscreen != desktop.fullscreen {
             (desktop.pressed, desktop.carried) = (false, false);
             desktop.route(window, false)?;
@@ -853,6 +890,9 @@ impl Stage {
             }
             self.pane.resize(&self.renderer.d);
             self.reframe(ratio, hand);
+            if let Some(side) = arrival {
+                self.arrive(side);
+            }
         } else if changed && !desktop.fullscreen {
             let before = self.pet.brain.seat();
             desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);

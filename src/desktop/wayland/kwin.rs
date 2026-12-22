@@ -200,6 +200,11 @@ impl Kwin {
         parse_crossing(self.shared.desk().windows.as_ref()?, from, point)
     }
 
+    /// The output beside `from` on the way to a point, and its side.
+    pub fn neighbour(&self, from: &str, point: Vec2) -> Option<(f32, Output)> {
+        parse_neighbour(self.shared.desk().windows.as_ref()?, from, point)
+    }
+
     pub fn snapshot_since(&self, output: &str, seen: Option<u64>) -> Option<(u64, Snapshot)> {
         let desk = self.shared.desk();
         desk.snapshot_since(output, seen)
@@ -298,6 +303,35 @@ fn parse_crossing(value: &Value, from: &str, point: Vec2) -> Option<Output> {
     }
     let target = outputs.iter().find(covers)?;
     parse_output(value, string(target, "name"))
+}
+
+/// She can only run sideways, so a screen above or below is out of reach.
+fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Output)> {
+    let outputs = value.get("outputs")?.as_array()?;
+    let current = outputs.iter().find(|o| string(o, "name") == Some(from))?;
+    let here = parse_rect(current, "screen")?;
+    let side = if point.x >= here.right {
+        1.
+    } else if point.x < here.left {
+        -1.
+    } else {
+        return None;
+    };
+    // The one sharing most of that edge.
+    let (_, name) = outputs
+        .iter()
+        .filter_map(|output| {
+            let there = parse_rect(output, "screen")?;
+            let gap = if side > 0. {
+                there.left - here.right
+            } else {
+                here.left - there.right
+            };
+            let shared = here.bottom.min(there.bottom) - here.top.max(there.top);
+            (gap.abs() < 1.5 && shared > 1.).then_some((shared, string(output, "name")?))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some((side, parse_output(value, Some(name))?))
 }
 
 /// KWin names windows by UUID. Half of its random bits tell them apart.
@@ -438,6 +472,29 @@ mod tests {
         assert_eq!(cross("HDMI-A-1", 700., 400.), None);
         let output = parse_crossing(&desk, "DP-1", Vec2::new(10., 10.)).unwrap();
         assert_eq!((output.origin, output.scale), (Vec2::new(0., 30.), 1.5));
+    }
+
+    #[test]
+    fn kwin_neighbours_are_beside_her_on_the_way_to_the_cursor() {
+        let screen = |name, rect: [i32; 4]| json!({ "name": name, "area": rect, "screen": rect });
+        let desk = json!({ "outputs": [
+            screen("left", [0, 0, 800, 600]),
+            screen("middle", [800, 0, 800, 600]),
+            screen("right", [1600, 100, 800, 600]),
+            screen("above", [800, -600, 800, 600]),
+            screen("corner", [1600, -500, 800, 600]),
+        ]});
+        let go = |from, x, y| {
+            parse_neighbour(&desk, from, Vec2::new(x, y)).map(|(side, o)| (side, o.name))
+        };
+        let some = |side, name: &str| Some((side, name.to_owned()));
+        assert_eq!(go("left", 1000., 300.), some(1., "middle"));
+        assert_eq!(go("left", 2000., 300.), some(1., "middle"), "one at a time");
+        assert_eq!(go("middle", 2000., 300.), some(1., "right"));
+        assert_eq!(go("middle", 100., 300.), some(-1., "left"));
+        assert_eq!(go("middle", 1200., 300.), None, "on her own screen");
+        assert_eq!(go("middle", 1200., -300.), None, "out of reach");
+        assert_eq!(go("left", -5., 300.), None);
     }
 
     #[test]

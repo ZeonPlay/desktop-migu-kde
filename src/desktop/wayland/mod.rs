@@ -755,18 +755,43 @@ impl Layer {
     /// Returns the same point in pixels of the overlay there. The caller has
     /// to draw on the new surface, and then `forget` the old one.
     pub fn cross(&mut self, point: Vec2) -> Option<Vec2> {
-        let global = point / self.dpi as f32 + self.output_origin;
+        let global = self.global(point);
         let output = self.compositor_ipc.crossing(&self.output_name, global)?;
+        self.enter(output)
+            .then(|| (global - self.output_origin) * self.dpi as f32)
+    }
+
+    /// The side on which the next output lies on the way to a point: 1 for
+    /// the right, -1 for the left.
+    pub fn doorway(&self, point: Vec2) -> Option<f32> {
+        let (side, output) = self
+            .compositor_ipc
+            .neighbour(&self.output_name, self.global(point))?;
+        (self.refused.as_ref() != Some(&output.name)).then_some(side)
+    }
+
+    /// Move to that output. The same rules apply as after `cross`.
+    pub fn step_over(&mut self, point: Vec2) -> bool {
+        self.compositor_ipc
+            .neighbour(&self.output_name, self.global(point))
+            .is_some_and(|(_, output)| self.enter(output))
+    }
+
+    fn global(&self, point: Vec2) -> Vec2 {
+        point / self.dpi as f32 + self.output_origin
+    }
+
+    fn enter(&mut self, output: compositor::Output) -> bool {
         if self.refused.as_ref() == Some(&output.name) {
-            return None;
+            return false;
         }
         if let Err(error) = self.move_to(&output) {
             eprintln!("Could not move to {}: {error:#}", output.name);
             self.refused = Some(output.name);
-            return None;
+            return false;
         }
         self.refused = None;
-        Some((global - self.output_origin) * self.dpi as f32)
+        true
     }
 
     // A layer surface cannot change its output, so open another one.
