@@ -49,8 +49,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
@@ -61,6 +63,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev \
+            libwayland-dev libxkbcommon-dev libx11-dev mesa-vulkan-drivers libvulkan1
       # build.rs quotes the version for windres. Microsoft's compiler, which is
       # used when building on Windows itself, needs it without backslashes.
       - if: runner.os == 'Windows'
