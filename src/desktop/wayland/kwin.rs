@@ -195,6 +195,11 @@ impl Kwin {
         self.shared.desk().cursor
     }
 
+    /// The other output under a point that has left the output `from`.
+    pub fn crossing(&self, from: &str, point: Vec2) -> Option<Output> {
+        parse_crossing(self.shared.desk().windows.as_ref()?, from, point)
+    }
+
     pub fn snapshot_since(&self, output: &str, seen: Option<u64>) -> Option<(u64, Snapshot)> {
         let desk = self.shared.desk();
         desk.snapshot_since(output, seen)
@@ -276,6 +281,25 @@ fn parse_output(value: &Value, name: Option<&str>) -> Option<Output> {
     })
 }
 
+/// Panels belong to their screen, so carrying her over one crosses nothing.
+fn parse_crossing(value: &Value, from: &str, point: Vec2) -> Option<Output> {
+    let outputs = value.get("outputs")?.as_array()?;
+    let covers = |output: &&Value| {
+        parse_rect(output, "screen").is_some_and(|screen| {
+            point.x >= screen.left
+                && point.x < screen.right
+                && point.y >= screen.top
+                && point.y < screen.bottom
+        })
+    };
+    let current = outputs.iter().find(|o| string(o, "name") == Some(from))?;
+    if covers(&current) {
+        return None;
+    }
+    let target = outputs.iter().find(covers)?;
+    parse_output(value, string(target, "name"))
+}
+
 /// KWin names windows by UUID. Half of its random bits tell them apart.
 fn parse_id(text: &str) -> Option<u64> {
     let digits: String = text
@@ -295,7 +319,8 @@ fn parse_snapshot(value: &Value, output_name: &str) -> Option<Snapshot> {
         let Some(rect) = parse_rect(window, "rect") else {
             continue;
         };
-        if !screen.overlaps(rect) {
+        // Keep windows on other screens, so she can ride one across.
+        if string(window, "kind") != Some("window") && !screen.overlaps(rect) {
             continue;
         }
         match string(window, "kind") {
@@ -337,8 +362,10 @@ mod tests {
     fn desk() -> Value {
         json!({
             "outputs": [
-                { "name": "DP-1", "active": false, "scale": 1, "area": [1366, 0, 1920, 1080] },
-                { "name": "eDP-1", "active": true, "scale": 1.5, "area": [0, 30, 1366, 694] },
+                { "name": "DP-1", "active": false, "scale": 1, "area": [1366, 0, 1920, 1080],
+                  "screen": [1366, 0, 1920, 1080] },
+                { "name": "eDP-1", "active": true, "scale": 1.5, "area": [0, 30, 1366, 694],
+                  "screen": [0, 0, 1366, 768] },
             ],
             "windows": [
                 { "id": "{00000000-0000-0001-0000-000000000000}", "kind": "overlay",
@@ -370,7 +397,11 @@ mod tests {
     fn kwin_windows_keep_their_order_and_leave_migu_out() {
         let snapshot = parse_snapshot(&desk(), "eDP-1").unwrap();
         let ids: Vec<_> = snapshot.windows.iter().map(|w| w.id).collect();
-        assert_eq!(ids, [2, 4]);
+        assert_eq!(
+            ids,
+            [2, 4, 5],
+            "a window on the other screen can still carry her"
+        );
         assert!(!snapshot.windows[0].platform && snapshot.windows[1].platform);
         assert_eq!(snapshot.own.unwrap().left, 200.);
         assert!(parse_snapshot(&desk(), "HDMI-A-1").is_none());
@@ -392,6 +423,21 @@ mod tests {
         assert_eq!(snapshot.windows[1].rect.left, 360.);
         assert_eq!(snapshot.cursor, state.cursor);
         assert!(state.snapshot_since("eDP-1", Some(next)).is_none());
+    }
+
+    #[test]
+    fn kwin_crossing_needs_another_screen_and_ignores_panels_and_gaps() {
+        let desk = desk();
+        let cross = |from, x, y| parse_crossing(&desk, from, Vec2::new(x, y)).map(|o| o.name);
+        assert_eq!(cross("eDP-1", 700., 400.), None);
+        assert_eq!(cross("eDP-1", 700., 10.), None, "still on her own screen");
+        assert_eq!(cross("eDP-1", 1365.9, 400.), None);
+        assert_eq!(cross("eDP-1", 1366., 400.).as_deref(), Some("DP-1"));
+        assert_eq!(cross("DP-1", 1365.9, 400.).as_deref(), Some("eDP-1"));
+        assert_eq!(cross("DP-1", 1000., 900.), None, "nothing is below eDP-1");
+        assert_eq!(cross("HDMI-A-1", 700., 400.), None);
+        let output = parse_crossing(&desk, "DP-1", Vec2::new(10., 10.)).unwrap();
+        assert_eq!((output.origin, output.scale), (Vec2::new(0., 30.), 1.5));
     }
 
     #[test]

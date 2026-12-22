@@ -264,7 +264,13 @@ impl Desktop {
     }
 
     pub fn pixels_per_unit(&self) -> f32 {
-        pixels_per_unit(self.area().scale)
+        let scale = self.area().scale;
+        if self.uses_window() {
+            pixels_per_unit(scale)
+        } else {
+            // Wayland outputs share logical units, not pixels.
+            scale as f32
+        }
     }
 
     pub fn view(&self, zoom: f32) -> View {
@@ -362,6 +368,10 @@ impl Desktop {
 
     fn place(&mut self, window: &Window, now: Instant) {
         self.align(window);
+        self.look_again(now);
+    }
+
+    fn look_again(&mut self, now: Instant) {
         self.next_windows = now;
         self.windows.clear();
         self.fullscreen = false;
@@ -401,6 +411,12 @@ impl Desktop {
     // A point in this overlay can be outside it. During a drag use the entire
     // display, so crossing a menu bar or a taskbar doesn't break the grip.
     pub fn follow(&mut self, window: Option<&Window>, now: Instant, p: Vec2) -> Option<Vec2> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            let at = layer.borrow_mut().cross(p)?;
+            self.look_again(now);
+            return Some(at);
+        }
         let window = window?;
         let from = self.area();
         let (i, at) = self
