@@ -751,6 +751,13 @@ impl Layer {
         events
     }
 
+    /// Whether a point, in pixels of this overlay, is on another output.
+    pub fn beyond(&self, point: Vec2) -> bool {
+        self.compositor_ipc
+            .crossing(&self.output_name, self.global(point))
+            .is_some()
+    }
+
     /// Follow a point, in pixels of this overlay, to the output it is on now.
     /// Returns the same point in pixels of the overlay there. The caller has
     /// to draw on the new surface, and then `forget` the old one.
