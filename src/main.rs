@@ -735,16 +735,19 @@ impl Stage {
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
-                    // A swing too fast for her shakes her off, unless it
-                    // takes her to another monitor. KWin reports the cursor
-                    // a little late, so look ahead.
-                    let ahead = self.pet.brain.cursor_velocity * Vec2::new(1., -1.) * 0.05;
-                    let ahead = ahead * self.view.scale;
+                    // A swing too fast for her shakes her off. But the edge
+                    // of the screen holds her body back, and there the cursor
+                    // may slip away on its way to the next monitor.
+                    let reach = 1.2 * self.view.scale;
+                    let near = |d: &Desktop, p: Vec2| {
+                        [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                            .iter()
+                            .any(|&way| d.beyond(p + way * reach))
+                    };
                     let holds = |d: &Desktop| {
                         d.has_global_cursor()
                             && (self.pet.brain.act != brain::Action::Hang
-                                || d.cursor_position()
-                                    .is_some_and(|p| d.beyond(p) || d.beyond(p + ahead)))
+                                || d.cursor_position().is_some_and(|p| near(d, p)))
                     };
                     if !self
                         .desktop
