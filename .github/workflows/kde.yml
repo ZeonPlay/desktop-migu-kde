@@ -48,12 +48,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The same targets as the original project's releases.
         include:
-          - os: macos-15
+          - os: macos-latest
             target: aarch64-apple-darwin
           - os: windows-latest
-            target: x86_64-pc-windows-gnu
+            target: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v6
         with:
@@ -62,4 +61,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add ${{ matrix.target }}
+      # build.rs quotes the version for windres. Microsoft's compiler, which is
+      # used when building on Windows itself, needs it without backslashes.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          sed -i 's/MIGU_VERSION_STRING=.*{version}.*""#/MIGU_VERSION_STRING="{version}""#/' build.rs
+          git diff --exit-code build.rs && exit 1 || true
       - run: cargo test --release --locked --target ${{ matrix.target }}
