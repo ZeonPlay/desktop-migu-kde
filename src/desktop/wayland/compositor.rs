@@ -165,6 +165,14 @@ impl Compositor {
         }
     }
 
+    /// The output beside `from` on the way to a point, and its side.
+    pub fn neighbour(&self, from: &str, point: Vec2) -> Option<(f32, Output)> {
+        match self {
+            Self::Kwin(kwin) => kwin.neighbour(from, point),
+            Self::Socket { .. } | Self::Other => None,
+        }
+    }
+
     /// Visible windows and this process's own window on `output`.
     /// Return a snapshot and its KWin generation. Other compositors use
     /// pull-based samplers, so they do not have a generation to compare.

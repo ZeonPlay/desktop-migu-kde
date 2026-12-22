@@ -430,6 +430,31 @@ impl Desktop {
         Some(at)
     }
 
+    /// The side of this screen that leads to the one with this point, if she
+    /// can run there: 1 for the right, -1 for the left.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn doorway(&self, p: Vec2) -> Option<f32> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().doorway(p);
+        }
+        None
+    }
+
+    /// Go through that doorway.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn step_over(&mut self, now: Instant, p: Vec2) -> bool {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            let moved = layer.borrow_mut().step_over(p);
+            if moved {
+                self.look_again(now);
+            }
+            return moved;
+        }
+        false
+    }
+
     pub fn cursor_position(&self) -> Option<Vec2> {
         platform::cursor(&self.state, &self.area())
     }

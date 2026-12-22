@@ -133,3 +133,34 @@ fn a_click_releases_the_latest_hanging_position_once() {
     assert!(p.stick().distance(by) < 1e-4);
     assert_eq!(p.stick(), Vec2::ZERO);
 }
+
+#[test]
+fn called_from_the_next_screen_she_runs_all_the_way_to_the_edge() {
+    let r = rig();
+    // On a wide screen the run takes longer than a chase usually lasts.
+    let mut p = Pet::new(r, 5, View::new(2600, 704, 1.).limits());
+    p.brain.x = -p.brain.edge();
+    p.brain
+        .pointer_event(Vec2::new(-p.brain.limits.x + 1., 1.2), Vec2::ZERO);
+    p.brain.respond(Intent::Call);
+    let next = Vec2::new(p.brain.limits.x + 2., 1.2);
+    assert!(!p.brain.at_edge(1.) && !p.brain.at_edge(-1.));
+    let mut n = 0;
+    while !p.brain.at_edge(1.) {
+        p.brain.pointer_event(next, Vec2::ZERO);
+        p.brain.run_on(2.);
+        p.step(r);
+        n += 1;
+        assert!(p.brain.chase_active, "gave up after {n}");
+        assert!(n < 1200, "never got there");
+    }
+    assert!(n as f32 * DT > 11., "too short to prove anything: {n}");
+    // Without a screen there, the edge is still a wall.
+    p.brain.run_on(5.);
+    for _ in 0..60 {
+        p.brain.pointer_event(next, Vec2::ZERO);
+        p.step(r);
+        check(&p);
+    }
+    assert!(!p.brain.chase_active, "bumped into the edge");
+}

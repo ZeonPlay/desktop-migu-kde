@@ -316,6 +316,18 @@ impl Brain {
         }
     }
 
+    /// Whether she has run up to this side of the screen, 1 being the right.
+    pub fn at_edge(&self, side: f32) -> bool {
+        self.act == Chase && self.support.is_none() && self.x * side >= self.edge() - 0.01
+    }
+
+    /// The cursor went to the next screen. Give her the time to run there.
+    pub fn run_on(&mut self, seconds: f32) {
+        if self.chase_active && self.support.is_none() {
+            self.chase_until = self.chase_until.max(self.clock + seconds);
+        }
+    }
+
     /// The window she is on and her own place in the world.
     pub fn seat(&self) -> Option<(u64, Vec2)> {
         self.support.map(|s| (s.id, Vec2::new(self.x, self.y)))
