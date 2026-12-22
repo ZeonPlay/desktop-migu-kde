@@ -164,3 +164,67 @@ fn called_from_the_next_screen_she_runs_all_the_way_to_the_edge() {
     }
     assert!(!p.brain.chase_active, "bumped into the edge");
 }
+
+#[test]
+fn called_from_the_next_screen_she_goes_on_after_running_off_a_window() {
+    let r = rig();
+    for away in [true, false] {
+        let mut p = pet();
+        let edge = p.brain.edge();
+        p.brain.set_ledges(vec![ledge(7, -1.3, 1.1, 0.74)], 1.);
+        let grip = grab_tie(&mut p);
+        p.moved(r, grip + Vec2::Y * 1.34, 0.2);
+        steps(&mut p, 14);
+        p.button(r, false, 0.92);
+        steps(&mut p, 60);
+        assert!(p.brain.seat().is_some());
+        let goal = Vec2::new(p.brain.limits.x + if away { 2. } else { -0.2 }, 1.2);
+        p.brain.pointer_event(goal, Vec2::ZERO);
+        p.brain.respond(Intent::Call);
+        let (mut fell, mut there) = (false, false);
+        for _ in 0..600 {
+            p.brain.pointer_event(goal, Vec2::ZERO);
+            if away {
+                p.brain.run_on(2.);
+            }
+            p.step(r);
+            fell |= p.brain.act == Drop;
+            there |= fell && p.brain.at_edge(1.);
+        }
+        assert!(fell, "the window ends at 1.1 of {edge}");
+        // Ordinary calls still end with the fall.
+        assert_eq!(there, away);
+    }
+}
+
+#[test]
+fn on_a_window_that_reaches_the_edge_she_gets_there_without_a_bump() {
+    let r = rig();
+    let mut p = pet();
+    let right = p.brain.limits.x + 1.;
+    p.brain.set_ledges(vec![ledge(7, -1.3, right, 0.74)], 1.);
+    let grip = grab_tie(&mut p);
+    p.moved(r, grip + Vec2::Y * 1.34, 0.2);
+    steps(&mut p, 14);
+    p.button(r, false, 0.92);
+    steps(&mut p, 60);
+    let goal = Vec2::new(right + 1., 1.2);
+    p.brain.pointer_event(goal, Vec2::ZERO);
+    p.brain.respond(Intent::Call);
+    let mut n = 0;
+    while !p.brain.at_edge(1.) {
+        p.brain.pointer_event(goal, Vec2::ZERO);
+        p.brain.run_on(2.);
+        p.step(r);
+        n += 1;
+        assert!(p.brain.act != Bump && n < 600, "stuck in {:?}", p.brain.act);
+    }
+    // The next screen does not have this window.
+    p.brain.set_ledges(vec![], 1.);
+    assert_eq!(p.brain.act, Drop);
+    for _ in 0..80 {
+        p.brain.pointer_event(Vec2::new(0., 1.2), Vec2::ZERO);
+        p.step(r);
+    }
+    assert!(p.brain.chase_active, "forgot the call in {:?}", p.brain.act);
+}
