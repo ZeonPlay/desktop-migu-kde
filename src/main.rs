@@ -666,10 +666,10 @@ impl Stage {
             desktop.cursor_position()
         } else {
             desktop.cursor().or_else(|| {
-                // She has been called and can still get there.
+                // She can be called from any screen she could run to.
                 desktop
                     .cursor_position()
-                    .filter(|&pos| self.pet.brain.chase_active && desktop.doorway(pos).is_some())
+                    .filter(|&pos| desktop.doorway(pos).is_some())
             })
         };
         let hit = cursor
