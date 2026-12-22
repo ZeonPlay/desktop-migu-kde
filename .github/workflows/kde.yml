@@ -20,7 +20,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev
+            desktop-file-utils pkg-config libasound2-dev libwayland-dev libxkbcommon-dev libx11-dev
           rustup toolchain install stable --profile minimal
           rustup default stable
           curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
@@ -43,17 +43,23 @@ jobs:
           retention-days: 3
 
   other-systems:
-    name: Test on ${{ matrix.os }}
+    name: Test ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        # The same targets as the original project's releases.
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-gnu
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal && rustup default stable
-        shell: bash
-      - run: cargo build --release --locked
-      - run: cargo test --release --locked
+      - run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+      - run: cargo test --release --locked --target ${{ matrix.target }}
