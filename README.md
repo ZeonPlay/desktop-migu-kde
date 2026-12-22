@@ -1,5 +1,13 @@
 # Desktop Migu
 
+> **KDE Plasma fork.** This fork makes desktop mode work fully on KDE Plasma 6 with Wayland. It builds on [nuarthy/desktop-migu-linux](https://github.com/nuarthy/desktop-migu-linux), which added Linux support to [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu).
+>
+> - She notices the pointer anywhere on screen, sits on windows and follows them, stands on top of Plasma's panels, and steps aside for fullscreen apps.
+> - KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only. No titles or window contents, and no change to your KDE settings.
+> - She survives a disconnected monitor, no longer crashes on exit under Wayland, and needs far less CPU.
+>
+> Build and run it with `cargo run --release --locked`, or make an AppImage with `tools/package-appimage.sh`. Use her tray icon to mute or quit.
+
 <img align="right" src="web/public/images/still.png" alt="앉아 있는 밐빵이" width="160">
 
 커서에 매달려 그네를 타고 창 위에 걸터앉는 3D 데스크톱 펫, **밐빵이**입니다.
@@ -59,6 +67,7 @@ Linux 데스크톱 모드는 컴포지터마다 지원 범위가 다릅니다.
 | --- | --- |
 | niri | wlr-layer-shell 오버레이로 동작합니다. 창 위치와 여닫힘은 niri IPC로 읽습니다. niri는 전역 커서 위치를 제공하지 않으므로, 밐빵이 위에 있을 때만 커서를 따라가며 커서 흔들기로 부르기는 밐빵이 위에서 동작합니다. |
 | Hyprland | wlr-layer-shell 오버레이와 Hyprland IPC로 창 위치, 전역 커서 위치, 전체 화면을 읽습니다. 데스크톱 모드 전체 기능이 동작합니다. |
+| KDE Plasma 6 (Wayland) | 창 위치와 전역 커서를 KWin 스크립트로 읽습니다. 스크립트는 밐빵이가 켜져 있는 동안에만 동작합니다. 패널 위에 서며, 데스크톱 모드 전체 기능이 동작합니다. |
 | X11 | 컴포지터와 EWMH 창 관리자가 있는 X11에서 동작합니다. |
 | 기타 Wayland | wlr-layer-shell을 지원하면 오버레이로 동작합니다. 창 위치와 전역 커서를 읽지 못하면 바닥에서만 놀고, 지원하지 않으면 창 모드로 열립니다. |
 
