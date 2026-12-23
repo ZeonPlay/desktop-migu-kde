@@ -1339,6 +1339,12 @@ impl ApplicationHandler<Command> for App {
                     return el.exit();
                 }
             }
+            // Only a new process can move from Wayland to Xwayland.
+            #[cfg(target_os = "linux")]
+            Command::ToDesktop => {
+                self.error = Some(desktop::Lost.into());
+                return el.exit();
+            }
             Command::Quit => return el.exit(),
         }
         // Native checkboxes can uncheck themselves when clicked again.
@@ -1420,7 +1426,9 @@ impl ApplicationHandler<Command> for App {
     }
     fn exiting(&mut self, _: &ActiveEventLoop) {
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.launch_count = self.stages.len();
+        if !self.stages.is_empty() {
+            self.launch_count = self.stages.len();
+        }
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1504,6 +1512,10 @@ fn main() -> Result<()> {
     #[cfg(target_os = "macos")]
     reopen::install(event_loop.create_proxy());
     instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        desktop::shell::wait_for_extension(event_loop.create_proxy());
+    }
     let mut app = App {
         stages: Vec::new(),
         launch_count: update::launch_count(),

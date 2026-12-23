@@ -21,7 +21,8 @@ pub type Pointer = (i32, i32, u32);
 /// Id, x, y, width, height, fullscreen, and whether she can sit on it.
 pub type Frame = (u64, i32, i32, i32, i32, bool, bool);
 /// What the panel menu sends back, its label, the submenu it belongs to if any,
-/// and whether it is checked: 0 or 1, or -1 for a plain item. A line has no id.
+/// and whether it is checked: 0 or 1, -1 for a plain item, or -2 for one that
+/// cannot be chosen now. A line has no id.
 pub type Entry = (String, String, String, i32);
 
 #[derive(Default)]
@@ -42,13 +43,18 @@ pub struct Shell {
     wake: Condvar,
 }
 
+// On X11 she needs no help. On Wayland she can only follow it with Xwayland.
+fn useful() -> bool {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    set("WAYLAND_DISPLAY") && set("DISPLAY")
+}
+
 /// Connects once. `None` without the extension or outside a Wayland session.
 pub fn get() -> Option<&'static Arc<Shell>> {
     static SHELL: OnceLock<Option<Arc<Shell>>> = OnceLock::new();
     SHELL
         .get_or_init(|| {
-            let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-            if !set("WAYLAND_DISPLAY") || !set("DISPLAY") {
+            if !useful() {
                 return None;
             }
             let shell = match Shell::connect() {
@@ -68,6 +74,36 @@ pub fn get() -> Option<&'static Arc<Shell>> {
             Some(shell)
         })
         .as_ref()
+}
+
+/// She opened in a window because there was no extension. Tell her once there is
+/// one that answers.
+pub fn wait_for_extension(proxy: Proxy) {
+    if !useful() || get().is_some() {
+        return;
+    }
+    thread::spawn(move || {
+        let wait = || -> zbus::Result<()> {
+            let connection = Connection::session()?;
+            let bus = zbus::blocking::fdo::DBusProxy::new(&connection)?;
+            let changes = bus.receive_name_owner_changed_with_args(&[(0, NAME)])?;
+            // It may have come before anyone was listening.
+            if Shell::connect().is_ok() {
+                return Ok(());
+            }
+            for change in changes {
+                if change.args()?.new_owner().is_some() && Shell::connect().is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(zbus::Error::InputOutput(Arc::new(
+                std::io::ErrorKind::ConnectionAborted.into(),
+            )))
+        };
+        if wait().is_ok() {
+            let _ = proxy.send_event(Command::ToDesktop);
+        }
+    });
 }
 
 impl Shell {
@@ -184,7 +220,6 @@ impl Shell {
                     Ok("sound") => Command::ToggleSound,
                     Ok("startup") => Command::ToggleStartup,
                     Ok("update") => Command::Update,
-                    Ok("add") => Command::Add,
                     Ok("remove") => Command::Remove,
                     Ok("quit") => Command::Quit,
                     // The Shell also restarts an extension when another one is

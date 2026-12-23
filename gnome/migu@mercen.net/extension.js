@@ -1,5 +1,6 @@
 // Wayland hides the pointer and other windows from applications. This tells
-// Desktop Migu where they are, and nothing else: no titles, names or contents.
+// Desktop Migu, and no other program, where they are and which mouse buttons
+// are down. Titles, names and contents stay here.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -55,15 +56,9 @@ export default class MiguExtension extends Extension {
         this._locked = false;
         if (returning)
             return;
-        // Tray icons and Xwayland are only there once the Shell has started.
-        if (Main.layoutManager._startingUp) {
-            this._started = Main.layoutManager.connect('startup-complete', () => {
-                this._stopWaiting();
-                this._launch();
-            });
-        } else {
+        // Whether she comes at login is up to her own setting.
+        if (!Main.layoutManager._startingUp)
             this._launch();
-        }
     }
 
     // Extensions are also disabled while the screen is locked. The app keeps
@@ -75,7 +70,6 @@ export default class MiguExtension extends Extension {
             Gio.DBus.session.emit_signal(null, PATH, BUS_NAME, 'Chosen',
                 new GLib.Variant('(s)', ['leave']));
         }
-        this._stopWaiting();
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
@@ -87,36 +81,20 @@ export default class MiguExtension extends Extension {
         this._service = null;
     }
 
-    // If she is already here, the app notices and does nothing.
+    // If she is already here in a window, the app notices the extension and moves
+    // to the desktop by itself.
     _launch() {
-        const apps = Shell.AppSystem.get_default();
-        const app = apps.lookup_app(`${APP_ID}.desktop`);
-        if (app) {
-            try {
-                // Opening the app again would add one more of her.
-                const context = global.create_app_launch_context(0, -1);
-                context.setenv('MIGU_CALLED', '1');
-                app.get_app_info().launch([], context);
-            } catch (e) {
-                console.error(`Desktop Migu did not start: ${e.message}`);
-            }
+        if (global.get_window_actors().some(actor => this._own(actor.meta_window)))
             return;
+        const app = Shell.AppSystem.get_default().lookup_app(`${APP_ID}.desktop`);
+        try {
+            // She may be hidden. Opening the app again would add one more of her.
+            const context = global.create_app_launch_context(0, -1);
+            context.setenv('MIGU_CALLED', '1');
+            app?.get_app_info().launch([], context);
+        } catch (e) {
+            console.error(`Desktop Migu did not start: ${e.message}`);
         }
-        // Come as soon as the app is installed.
-        this._installed = apps.connect('installed-changed', () => {
-            if (!apps.lookup_app(`${APP_ID}.desktop`))
-                return;
-            this._stopWaiting();
-            this._launch();
-        });
-    }
-
-    _stopWaiting() {
-        if (this._started)
-            Main.layoutManager.disconnect(this._started);
-        if (this._installed)
-            Shell.AppSystem.get_default().disconnect(this._installed);
-        this._started = this._installed = null;
     }
 
     _own(window) {
@@ -250,7 +228,7 @@ export default class MiguExtension extends Extension {
                 Gio.BusNameWatcherFlags.NONE, null, () => this._hideMenu());
         }
         for (const [id, label, , state] of entries)
-            this._items.get(id)?.show(state === 1, label);
+            this._items.get(id)?.show(state, label);
     }
 
     _addMenu(entries) {
@@ -280,10 +258,15 @@ export default class MiguExtension extends Extension {
         Main.panel.addToStatusArea(this.uuid, this._button);
     }
 
-    // The update item says how far it has come.
+    // The update item says how far it has come, and waits while it is busy.
     _action(menu, id, label) {
         const item = menu.addAction(label, () => this._choose(id));
-        this._items.set(id, {show: (_on, text) => (item.label.text = text)});
+        this._items.set(id, {
+            show: (state, text) => {
+                item.label.text = text;
+                item.setSensitive(state !== -2);
+            },
+        });
     }
 
     // One of several, such as a size.
@@ -291,8 +274,8 @@ export default class MiguExtension extends Extension {
         const item = new PopupMenu.PopupMenuItem(label);
         item.connect('activate', () => this._choose(id));
         this._items.set(id, {
-            show: on => item.setOrnament(
-                on ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE),
+            show: state => item.setOrnament(
+                state ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE),
         });
         return item;
     }
@@ -307,9 +290,9 @@ export default class MiguExtension extends Extension {
                 this._choose(id);
         });
         this._items.set(id, {
-            show: on => {
-                current = on;
-                item.setToggleState(on);
+            show: state => {
+                current = state === 1;
+                item.setToggleState(current);
             },
         });
         return item;

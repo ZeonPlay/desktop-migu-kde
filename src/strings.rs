@@ -17,8 +17,6 @@ pub enum Language {
 pub struct Strings {
     /// One title and instruction for each step of the tutorial, in order.
     pub steps: [(&'static str, &'static str); 5],
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub add: &'static str,
     pub remove: &'static str,
     pub update_checking: &'static str,
     pub update_current: &'static str,
@@ -67,7 +65,6 @@ impl Language {
                     ),
                     ("들어 올리기", "밐빵이를 들어주세요."),
                 ],
-                add: "한 마리 더 부르기",
                 remove: "한 마리 돌려보내기",
                 update_checking: "업데이트 확인 중…",
                 update_current: "최신 버전 · 다시 확인",
@@ -95,7 +92,6 @@ impl Language {
                     ),
                     ("Pick up", "Pick Migu up."),
                 ],
-                add: "Call One More",
                 remove: "Send One Home",
                 update_checking: "Checking for updates…",
                 update_current: "Up to Date · Check Again",
@@ -126,7 +122,6 @@ impl Language {
                     ),
                     ("持ち上げる", "ふわを持ち上げてください。"),
                 ],
-                add: "もう一人呼ぶ",
                 remove: "一人帰す",
                 update_checking: "アップデートを確認中…",
                 update_current: "最新バージョン · もう一度確認",
@@ -151,7 +146,6 @@ impl Language {
                     ("摸摸头", "把鼠标放在头上，左右轻轻抚摸。"),
                     ("抱起来", "把 Fufu 拎起来吧。"),
                 ],
-                add: "再叫来一个",
                 remove: "送走一个",
                 update_checking: "正在检查更新…",
                 update_current: "已是最新版本 · 再次检查",
@@ -190,7 +184,6 @@ mod tests {
         ] {
             assert_eq!(Language::from_locale(locale), language, "{locale}");
             let text = language.strings();
-            assert!(!text.add.is_empty() && text.add != text.remove);
             assert!(!text.remove.is_empty() && text.remove != text.quit);
             assert!(text.update_available.contains("{version}"));
             assert!(text.quit.contains(name));
