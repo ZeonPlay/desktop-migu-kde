@@ -91,10 +91,10 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
 
 #### 在 Wayland 上晃动鼠标来呼唤 Fufu
 
-在 niri 等不会提供全局鼠标位置的环境中，应用会根据鼠标或触控板的相对移动来识别晃动。Fufu 以外区域的鼠标位置是估算值，可能与实际位置有差异。点击和抚摸只会处理 Wayland 在 Fufu 上方传递的输入。
+在 Wayland 中，提供全局光标坐标或 `ext-image-copy-capture` 光标会话的合成器可让 Fufu 跟随桌面上的真实指针位置。较新的 niri 通过每个输出的光标会话报告光标位置，因此无需指针权限，也不会截取屏幕内容。没有这些接口的旧版 niri 和其他合成器会根据鼠标或触控板的相对移动识别晃动，估算的光标位置可能与实际位置有偏差。点击和抚摸只会处理 Wayland 在 Fufu 上方传递的输入。
 
-- 使用 `migu --check-input` 查看可用的指针设备。没有访问权限时，仍可在 Fufu 上方使用鼠标。
-- `--input-access` 是可选项。它会以管理员权限安装 `/etc/udev/rules.d/70-migu-mouse.rules`。此规则适用于未归类为键盘的鼠标、指点杆和触控板。应用也会排除带有键盘按键的复合设备。
+- 使用 `migu --check-input` 查看可用的指针设备；它只用于相对移动的备用路径。没有访问权限时，仍可在 Fufu 上方使用鼠标。
+- `--input-access` 仅在无法获取全局光标坐标时需要（例如 niri 26.04）。它会以管理员权限安装 `/etc/udev/rules.d/70-migu-mouse.rules`。此规则适用于未归类为键盘的鼠标、指点杆和触控板。应用也会排除带有键盘按键的复合设备。
 - 请注意 **权限范围**。systemd 的 `uaccess` 会把相关设备的读写权限授予当前活跃的用户帐户。Fufu 只会以只读方式打开设备，不过同一用户运行的其他程序也可以使用这项权限。
 - 要移除规则，请先退出 Fufu，再以 `--remove-input-access` 运行安装程序。如果旧权限仍保留，请重新连接设备或重启系统，然后用 `migu --check-input` 确认。
 
@@ -102,7 +102,7 @@ Linux 桌面模式在不同合成器上的支持范围不同。
 
 | 会话 | 桌面模式 |
 | --- | --- |
-| niri | 使用 wlr-layer-shell 覆盖层运行。通过 niri IPC 读取窗口的位置和开关状态。能够读取指针设备时，即使在空白桌面上也可以通过晃动鼠标呼唤 Fufu。 |
+| niri | 使用 wlr-layer-shell 覆盖层运行，并通过 niri IPC 读取窗口的位置和开关状态。在支持 `ext-image-copy-capture` 光标会话的版本中，无需指针权限即可读取每个输出的准确光标位置。旧版本需要指针设备权限，并估算 Fufu 窗口外的光标位置。 |
 | Hyprland | 使用 wlr-layer-shell 覆盖层和 Hyprland IPC 读取窗口位置、全局鼠标位置和全屏状态。桌面模式完整可用。 |
 | KDE Plasma 6 Wayland | 通过 KWin 脚本读取窗口位置和全局鼠标位置。脚本仅在 Fufu 运行期间启用。她会站在面板上方，桌面模式完整可用。 |
 | X11 | 在带有合成器和 EWMH 窗口管理器的 X11 环境中可用。 |

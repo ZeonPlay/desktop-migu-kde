@@ -79,6 +79,8 @@ pub struct Window {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub output: Option<Output>,
+    /// All outputs in the compositor's logical layout, when reported.
+    pub outputs: Vec<Output>,
     pub windows: Vec<Window>,
     /// This process's own top-level window (the tutorial), when open.
     pub own: Option<LogicalRect>,
@@ -88,6 +90,7 @@ pub struct Snapshot {
 pub enum Compositor {
     Socket {
         output: Output,
+        outputs: Vec<Output>,
         windows: Sampler<Snapshot>,
         cursor: Option<Sampler<Vec2>>,
     },
@@ -101,22 +104,25 @@ impl Compositor {
         // query must not delay either the next frame or a pointer update.
         if let Some((hyprland, output)) = Hyprland::connect() {
             let name = output.name.clone();
+            let outputs = vec![output.clone()];
             let pointer = hyprland.clone();
             if let Ok(windows) = Sampler::new(move || hyprland.snapshot(&name)) {
                 return Self::Socket {
                     output,
+                    outputs,
                     windows,
                     cursor: Sampler::new(move || pointer.cursor()).ok(),
                 };
             }
         }
         if let Some(niri) = Niri::connect()
-            && let Some(output) = niri.focused_output()
+            && let Some((output, outputs)) = niri.opening_output()
         {
             let name = output.name.clone();
             if let Ok(windows) = Sampler::new(move || niri.snapshot(&name)) {
                 return Self::Socket {
                     output,
+                    outputs,
                     windows,
                     cursor: None,
                 };
@@ -154,6 +160,14 @@ impl Compositor {
             Self::Socket { output, .. } => Some(output.clone()),
             Self::Kwin(kwin) => kwin.focused_output(),
             Self::Other => None,
+        }
+    }
+
+    /// The logical layout of all outputs, when IPC reports it.
+    pub fn outputs(&self) -> Vec<Output> {
+        match self {
+            Self::Socket { outputs, .. } => outputs.clone(),
+            Self::Kwin(_) | Self::Other => Vec::new(),
         }
     }
 
@@ -431,6 +445,7 @@ fn parse_hyprland_snapshot(
     let windows = ranked.into_iter().map(|entry| entry.4).collect();
     Some(Snapshot {
         output: Some(output),
+        outputs: Vec::new(),
         windows,
         own,
         cursor: None,
@@ -494,9 +509,10 @@ impl Niri {
         Some((outputs, workspaces, windows))
     }
 
-    fn focused_output(&self) -> Option<Output> {
+    fn opening_output(&self) -> Option<(Output, Vec<Output>)> {
         let (outputs, workspaces, _) = self.read_state()?;
-        parse_niri_output(&outputs, &workspaces)
+        let output = parse_niri_output(&outputs, &workspaces)?;
+        Some((output, outputs))
     }
 
     fn snapshot(&self, output_name: &str) -> Option<Snapshot> {
@@ -627,6 +643,7 @@ fn parse_niri_snapshot(
     let windows = ranked.into_iter().map(|entry| entry.4).collect();
     Some(Snapshot {
         output: Some(output),
+        outputs: outputs.to_vec(),
         windows,
         own,
         cursor: None,
@@ -798,6 +815,7 @@ mod tests {
         ]);
         let snapshot =
             parse_niri_snapshot(&outputs, workspaces, windows.as_array().unwrap(), "DP-1").unwrap();
+        assert_eq!(snapshot.outputs, outputs);
         assert_eq!(snapshot.windows.len(), 1);
         assert_eq!(snapshot.windows[0].id, 11);
         assert!(snapshot.windows[0].fullscreen);
@@ -813,6 +831,7 @@ mod tests {
     fn physical_conversion_matches_overlay_pixels_at_fractional_scale() {
         let snapshot = Snapshot {
             output: None,
+            outputs: Vec::new(),
             windows: vec![Window {
                 id: 1,
                 rect: LogicalRect::new(1100., 150., 500., 400.),

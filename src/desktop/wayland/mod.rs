@@ -2,6 +2,7 @@
 //! same wgpu renderer as the X11, Windows and macOS desktop windows, but
 //! Wayland does not let a client position an ordinary window or pass clicks
 //! through it selectively, so the overlay is its own protocol surface.
+mod capture;
 pub mod compositor;
 pub mod input;
 mod kwin;
@@ -65,6 +66,8 @@ enum InputEvent {
     Motion(f64, f64),
     Leave,
     Button(bool),
+    CapturePosition { output: u32, x: i32, y: i32 },
+    CaptureLeave { output: u32 },
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -286,6 +289,7 @@ pub struct Layer {
     handover_hold: bool,
     override_cursor: Option<Vec2>,
     global_cursor: Option<Vec2>,
+    capture: Option<capture::CursorCapture>,
     motion: Option<input::PointerInput>,
     motion_cursor: Option<Vec2>,
     motion_scale: f32,
@@ -464,7 +468,14 @@ impl Layer {
             f64::from(buffer_scale)
         };
         let _ = conn.flush();
-        let motion = if compositor_ipc.supplies_cursor() {
+        let layout = compositor_ipc.outputs();
+        let capture = if compositor_ipc.supplies_cursor() || layout.is_empty() {
+            None
+        } else {
+            capture::CursorCapture::connect(&registry, &state.globals, &state, &qh, &layout)
+        };
+        let _ = conn.flush();
+        let motion = if compositor_ipc.supplies_cursor() || capture.is_some() {
             None
         } else {
             Some(input::PointerInput::new())
@@ -494,6 +505,7 @@ impl Layer {
             handover_hold: false,
             override_cursor: None,
             global_cursor: None,
+            capture,
             motion,
             motion_cursor: None,
             motion_scale: 1.,
@@ -623,6 +635,16 @@ impl Layer {
                     self.handover_hold = false;
                     events.push(Event::Button(pressed));
                 }
+                InputEvent::CapturePosition { output, x, y } => {
+                    if let Some(capture) = &mut self.capture {
+                        capture.position(output, x, y);
+                    }
+                }
+                InputEvent::CaptureLeave { output } => {
+                    if let Some(capture) = &mut self.capture {
+                        capture.leave(output);
+                    }
+                }
             }
         }
         if motion_active
@@ -738,14 +760,15 @@ impl Layer {
     }
 
     fn refresh_cursor(&mut self) {
-        if self.compositor_ipc.supports_surfaces() {
-            self.global_cursor = self
-                .compositor_ipc
-                .cursor()
-                .map(|global| (global - self.output_origin) * self.dpi as f32);
+        let global = if self.compositor_ipc.supplies_cursor() {
+            self.compositor_ipc.cursor()
         } else {
-            self.global_cursor = None;
-        }
+            self.capture
+                .as_ref()
+                .and_then(capture::CursorCapture::global)
+        };
+        self.global_cursor =
+            global.map(|global| overlay_point(global, self.output_origin, self.dpi));
     }
 
     pub fn reports_windows(&self) -> bool {
@@ -753,7 +776,7 @@ impl Layer {
     }
 
     pub fn has_global_cursor(&self) -> bool {
-        self.compositor_ipc.supplies_cursor() && self.global_cursor.is_some()
+        self.global_cursor.is_some()
     }
 
     pub fn remote_motion(&self) -> Option<(Vec2, Vec2)> {
@@ -808,6 +831,9 @@ impl Layer {
             return None;
         }
         let (revision, snapshot) = self.compositor_ipc.snapshot(&self.output_name, seen)?;
+        if let Some(capture) = &mut self.capture {
+            capture.update_outputs(&snapshot.outputs);
+        }
         if let Some(output) = &snapshot.output {
             self.output_origin = output.origin;
             if output.scale > 0. && self.set_scale(output.scale) {
@@ -816,7 +842,7 @@ impl Layer {
         }
         self.own_window = snapshot.own;
         if let Some(cursor) = snapshot.cursor {
-            self.global_cursor = Some((cursor - self.output_origin) * self.dpi as f32);
+            self.global_cursor = Some(overlay_point(cursor, self.output_origin, self.dpi));
         }
         Some((
             revision,
@@ -882,6 +908,10 @@ impl Layer {
     }
 }
 
+fn overlay_point(global: Vec2, output_origin: Vec2, dpi: f64) -> Vec2 {
+    (global - output_origin) * dpi as f32
+}
+
 fn physical_size(logical: (u32, u32), scale: f64, viewporter: bool) -> (u32, u32) {
     if viewporter {
         (
@@ -913,5 +943,21 @@ pub fn create_wgpu_surface(
                 raw_window_handle: raw_window,
             })
             .map_err(|e| anyhow!("Wayland wgpu surface: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_point_follows_output_origin_and_fractional_scale() {
+        let origin = Vec2::new(1920., 0.);
+        assert_eq!(
+            overlay_point(Vec2::new(2060., 200.), origin, 1.5),
+            Vec2::new(210., 300.)
+        );
+        assert_eq!(physical_size((1280, 720), 1.5, true), (1920, 1080));
+        assert_eq!(physical_size((1280, 720), 1.5, false), (2560, 1440));
     }
 }
