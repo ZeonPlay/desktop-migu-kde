@@ -1,6 +1,6 @@
 // Wayland hides the pointer and other windows from applications. This tells
-// Desktop Migu, and no other program, where they are and which mouse buttons
-// are down. Titles, names and contents stay here.
+// Desktop Migu, and no other program, where they are and whether the primary
+// mouse button is down. Titles, names and contents stay here.
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
@@ -176,9 +176,12 @@ export default class MiguExtension extends Extension {
 
     PointerAsync(_, invocation) {
         this._answer(invocation, () => {
-            const [x, y, buttons] = global.get_pointer();
+            const [x, y, state] = global.get_pointer();
             this._aim(x, y);
-            return new GLib.Variant('(iiu)', [x, y, buttons]);
+            const scale = this._scale();
+            // Which other buttons and keys are held is none of her business.
+            return new GLib.Variant('(iiu)', [Math.round(x * scale), Math.round(y * scale),
+                state & Clutter.ModifierType.BUTTON1_MASK]);
         });
     }
 
@@ -187,8 +190,20 @@ export default class MiguExtension extends Extension {
             new GLib.Variant('(a(tiiiibb))', [this._windows()]));
     }
 
-    // From front to back, in stage pixels.
+    // Xwayland has its own, larger pixels on a scaled display. Her window knows
+    // how many of them make up one of the stage.
+    _scale() {
+        const window = this._pets.values().next().value ?? global.get_window_actors()
+            .map(actor => actor.meta_window).find(each => this._own(each));
+        const frame = window?.get_frame_rect();
+        if (frame?.width && window.stage_to_protocol_rect)
+            this._factor = window.stage_to_protocol_rect(frame).width / frame.width;
+        return this._factor ?? 1;
+    }
+
+    // From front to back, in the pixels of Xwayland.
     _windows() {
+        const scale = this._scale();
         const windows = [];
         for (const actor of global.get_window_actors().reverse()) {
             const window = actor.meta_window;
@@ -199,7 +214,9 @@ export default class MiguExtension extends Extension {
                 !window.located_on_workspace(
                     global.workspace_manager.get_active_workspace()))
                 continue;
-            const {x, y, width, height} = window.get_frame_rect();
+            const frame = window.get_frame_rect();
+            const [x, y, width, height] = [frame.x, frame.y, frame.width, frame.height]
+                .map(value => Math.round(value * scale));
             const fullscreen = window.is_fullscreen();
             windows.push([window.get_id(), x, y, width, height, fullscreen,
                 fullscreen || type === Meta.WindowType.NORMAL]);
