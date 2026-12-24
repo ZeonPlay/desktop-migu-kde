@@ -293,12 +293,25 @@ pub fn x11_adapter(
         })
 }
 
-// wgpu's GL backend only advertises Opaque, but Mesa EGL preserves the
-// alpha channel on an ARGB X11 visual. Never accept a 24-bit window here.
-pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::CompositeAlphaMode> {
+// Some drivers advertise only Opaque, yet still hand the alpha channel of an
+// ARGB X11 visual to the compositor: Mesa EGL, because wgpu's GL backend never
+// lists anything else, and NVIDIA's proprietary Vulkan driver.
+fn keeps_x11_alpha(info: &wgpu::AdapterInfo) -> bool {
+    const NVIDIA: u32 = 0x10de;
+    match info.backend {
+        wgpu::Backend::Gl => info.driver_info.contains("Mesa "),
+        wgpu::Backend::Vulkan => info.vendor == NVIDIA,
+        _ => false,
+    }
+}
+
+// Never accept a 24-bit window here.
+pub fn x11_opaque_alpha(
+    window: &Window,
+    adapter: &wgpu::Adapter,
+) -> Option<wgpu::CompositeAlphaMode> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let info = adapter.get_info();
-    if info.backend != wgpu::Backend::Gl || !info.driver_info.contains("Mesa ") {
+    if !keeps_x11_alpha(&adapter.get_info()) {
         return None;
     }
     let RawWindowHandle::Xlib(handle) = window.window_handle().ok()?.as_raw() else {
@@ -748,5 +761,26 @@ mod tests {
         info.device_type = wgpu::DeviceType::IntegratedGpu;
         info.driver = "Intel open-source Mesa driver".into();
         assert!(!needs_x11_gl(&info));
+    }
+
+    #[test]
+    fn nvidia_and_mesa_gl_keep_alpha_behind_an_opaque_surface() {
+        let mut info = wgpu::AdapterInfo {
+            name: "NVIDIA GeForce RTX 5090".into(),
+            vendor: 0x10de,
+            device: 0x2b85,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            driver: "NVIDIA".into(),
+            driver_info: "580.196.07".into(),
+            backend: wgpu::Backend::Vulkan,
+        };
+        assert!(keeps_x11_alpha(&info));
+        info.backend = wgpu::Backend::Gl;
+        assert!(!keeps_x11_alpha(&info));
+        info.driver_info = "4.5 (Core Profile) Mesa 23.2.1".into();
+        assert!(keeps_x11_alpha(&info));
+        info.backend = wgpu::Backend::Vulkan;
+        info.vendor = 0x8086;
+        assert!(!keeps_x11_alpha(&info));
     }
 }

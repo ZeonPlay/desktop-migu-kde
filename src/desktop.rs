@@ -235,7 +235,7 @@ pub fn requested() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::{launch_count, shell, start_over, x11_adapter, x11_gl_alpha};
+pub use linux::{launch_count, shell, start_over, x11_adapter, x11_opaque_alpha};
 #[cfg(windows)]
 pub use windows::{brand, give_way, identify};
 
