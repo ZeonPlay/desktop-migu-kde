@@ -67,6 +67,7 @@ use std::cell::RefCell;
 
 /// The native surface behind a pane: an ordinary winit window or the Wayland
 /// layer-shell overlay that acts as the desktop window.
+#[derive(Clone)]
 enum PaneTarget {
     Window(Arc<Window>),
     #[cfg(target_os = "linux")]
@@ -261,8 +262,20 @@ struct Leaving {
 // while the system puts the new one on screen.
 const OVERLAP: f32 = 0.12;
 
+/// What she leaves behind when her Wayland overlay changes monitors.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Retired {
+    panes: Vec<Pane>,
+    // When the last one was replaced, until it has been cleared.
+    since: Option<Instant>,
+}
+
 struct Stage {
     pane: Pane,
+    // Overlays on monitors she has left, for as long as the layer needs them.
+    #[cfg(target_os = "linux")]
+    retired: Retired,
     desktop: Option<Desktop>,
     // Her transparent desktop window, hidden while the tutorial is open.
     waiting: Option<(Pane, Desktop)>,
@@ -394,6 +407,8 @@ impl Stage {
         let start = Instant::now();
         Ok(Self {
             pane,
+            #[cfg(target_os = "linux")]
+            retired: Retired::default(),
             desktop,
             waiting,
             leaving: None,
@@ -458,6 +473,22 @@ impl Stage {
         self.seen = self.start.elapsed().as_secs_f32();
         self.pane.request_redraw();
     }
+    /// Start at the edge she ran through, which is behind her now.
+    fn arrive(&mut self, side: f32) {
+        let brain = &self.pet.brain;
+        self.pet
+            .relocate(Vec2::new(-side * brain.edge() - brain.x, 0.));
+        // Unlike her, the cursor did not jump.
+        if let Some(desktop) = &self.desktop {
+            if let (Some(from), Some(pos)) = (self.pet.brain.pointer, desktop.cursor_position()) {
+                let to = self.view.world(pos);
+                self.pet.pointer.relocate(to - from);
+                self.pet.brain.pointer = Some(to);
+            }
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+        }
+        self.pet.pose(&self.rig);
+    }
     fn apply_settings(&mut self, settings: Settings) {
         let old = std::mem::replace(&mut self.settings, settings);
         if settings.size_percent != old.size_percent && self.tutorial.is_none() {
@@ -490,7 +521,13 @@ impl Stage {
             .winit_window()
             .and_then(|lesson| desktop.locate(lesson, self.view.screen(hand)))
             .or_else(|| desktop.cursor_position());
-        let at = at.map(|p| desktop.follow(window, now, p, true).unwrap_or(p));
+        // A Wayland overlay needs a new surface for that. It follows the hand
+        // on the next update.
+        let at = at.map(|p| {
+            window
+                .and_then(|window| desktop.follow(Some(window), now, p, true))
+                .unwrap_or(p)
+        });
         home.set_visible(true);
         // An X11 window manager ignores the level of a window it has not seen.
         #[cfg(target_os = "linux")]
@@ -654,7 +691,12 @@ impl Stage {
         } else if self.pet.brain.act == brain::Action::Hang {
             desktop.cursor_position()
         } else {
-            desktop.cursor()
+            desktop.cursor().or_else(|| {
+                // She can be called from any screen she could run to.
+                desktop
+                    .cursor_position()
+                    .filter(|&pos| desktop.doorway(pos).is_some())
+            })
         };
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
@@ -719,15 +761,33 @@ impl Stage {
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
+                    // A swing too fast for her shakes her off. But the edge
+                    // of the screen holds her body back, and there the cursor
+                    // may slip away on its way to the next monitor.
+                    let reach = 1.2 * self.view.scale;
+                    let near = |d: &Desktop, p: Vec2| {
+                        [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                            .iter()
+                            .any(|&way| d.beyond(p + way * reach))
+                    };
+                    let holds = |d: &Desktop| {
+                        d.has_global_cursor()
+                            && (self.pet.brain.act != brain::Action::Hang
+                                || d.cursor_position().is_some_and(|p| near(d, p)))
+                    };
                     if !self
                         .desktop
                         .as_ref()
-                        .is_some_and(|d| d.pressed || d.carried)
+                        .is_some_and(|d| d.pressed || d.carried || holds(d))
                     {
                         self.touch.cancel(&mut self.pet, t);
                     }
                 }
                 desktop::Event::Button(pressed) => {
+                    // As with a window, a quick drag can end past the seam.
+                    if !pressed && self.pet.brain.act == brain::Action::Hold {
+                        self.update_windows(now)?;
+                    }
                     let t = self.start.elapsed().as_secs_f32();
                     self.overlay_button(pressed, t);
                 }
@@ -750,6 +810,55 @@ impl Stage {
             desktop.pressed = pressed;
         }
         self.pet.button(&self.rig, pressed, t);
+    }
+    /// Draw on the surface the overlay opened on another monitor.
+    #[cfg(target_os = "linux")]
+    fn change_overlay(&mut self, now: Instant) -> Result<()> {
+        let target = self.pane.target.clone();
+        let surface = target.create_surface(&self.instance)?;
+        let pane = Pane::new(target, surface, &self.adapter, &self.renderer.d, true)?;
+        anyhow::ensure!(
+            pane.config.format == self.pane.config.format,
+            "The other monitor needs a different format"
+        );
+        self.retired
+            .panes
+            .push(std::mem::replace(&mut self.pane, pane));
+        self.retired.since = Some(now);
+        // Draw there in this very update.
+        self.next = self.last;
+        Ok(())
+    }
+    /// Put the overlays she has left away, once she shows up on the new one.
+    #[cfg(target_os = "linux")]
+    fn clear_retired(&mut self, now: Instant) {
+        if self.retired.panes.is_empty() {
+            return;
+        }
+        let overlap = Duration::from_secs_f32(OVERLAP * 0.25);
+        if self.retired.since.is_some_and(|t| now < t + overlap) {
+            return;
+        }
+        let held = self.desktop.as_ref().is_some_and(|d| d.pressed);
+        if held {
+            if self.retired.since.is_none() {
+                return;
+            }
+            // The first one still has to hear the button being let go.
+            if let Ok(frame) = self.retired.panes[0].surface.get_current_texture() {
+                let target = frame.texture.create_view(&Default::default());
+                let mut enc = self.renderer.d.create_command_encoder(&Default::default());
+                clear(&mut enc, &target);
+                self.renderer.q.submit([enc.finish()]);
+                frame.present();
+            }
+        }
+        self.retired.since = None;
+        let keep = usize::from(held);
+        self.retired.panes.truncate(keep);
+        if let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) {
+            layer.borrow_mut().forget(keep);
+        }
     }
     /// How far the window under her has moved her.
     fn update_windows(&mut self, now: Instant) -> Result<Vec2> {
@@ -785,6 +894,22 @@ impl Stage {
             desktop.scan(now, true);
             switched = true;
         }
+        // Called from the next screen, she runs up to the edge and goes on
+        // from the other side of it.
+        let mut arrival = None;
+        if !switched
+            && self.pet.brain.chase_active
+            && let Some(pos) = desktop.cursor_position()
+            && let Some(side) = desktop.doorway(pos)
+        {
+            self.pet.brain.run_on(2.);
+            if self.pet.brain.at_edge(side) && desktop.step_over(now, pos) {
+                self.pet.brain.run_on(11.);
+                desktop.scan(now, false);
+                arrival = Some(side);
+                switched = true;
+            }
+        }
         if fullscreen != desktop.fullscreen {
             (desktop.pressed, desktop.carried) = (false, false);
             desktop.route(window, false)?;
@@ -796,8 +921,15 @@ impl Stage {
         }
         if switched {
             let ratio = desktop.pixels_per_unit() / old_density;
+            #[cfg(target_os = "linux")]
+            if self.pane.is_layer() {
+                self.change_overlay(now)?;
+            }
             self.pane.resize(&self.renderer.d);
             self.reframe(ratio, hand);
+            if let Some(side) = arrival {
+                self.arrive(side);
+            }
         } else if changed && !desktop.fullscreen {
             let before = self.pet.brain.seat();
             desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
@@ -819,6 +951,8 @@ impl Stage {
     // reuses the same drawing.
     fn update(&mut self, now: Instant) -> Result<()> {
         self.pump_platform(now)?;
+        #[cfg(target_os = "linux")]
+        self.clear_retired(now);
         let mut slide = self.update_windows(now)?;
         if self.fullscreen() {
             if self.pane.is_layer() {
@@ -889,19 +1023,7 @@ impl Stage {
         // Clear the overlay once and keep its event loop alive. Hiding the
         // native window can suppress the wake-up when fullscreen ends.
         if self.fullscreen() {
-            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Fullscreen pause"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            clear(&mut enc, &target);
             self.renderer.q.submit([enc.finish()]);
             frame.present();
             return Ok(());
@@ -1149,6 +1271,23 @@ fn pet_regions(pet: &Pet, rig: &Rig, view: &View, dpi: f32) -> Option<Vec<(f32, 
     }
     Some(rects)
 }
+/// Leave nothing visible.
+fn clear(enc: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+}
+
 // Resizing around the pointer preserves a grip, including gesture history.
 // Otherwise preserve the feet. A window contact is updated by set_ledges.
 fn reposition(pet: &mut Pet, old: &View, new: &View, ratio: f32, hand: Option<Vec2>) {

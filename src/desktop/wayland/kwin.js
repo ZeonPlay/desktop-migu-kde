@@ -131,6 +131,7 @@ function snapshot() {
         name: screen.name,
         active: Boolean(active) && screen.name === active.name,
         scale: screen.devicePixelRatio,
+        screen: rect(screen.geometry),
         area: rect(workspace.clientArea(KWin.MaximizeArea, screen, workspace.currentDesktop)),
     }));
     const windows = [];

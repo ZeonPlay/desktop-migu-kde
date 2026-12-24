@@ -197,6 +197,10 @@ pub struct Brain {
     next_trip: f32,
     next_meet: f32,
     chase_until: f32,
+    // When she last heard from the next screen, and whether she is falling
+    // on her way there.
+    called_away: f32,
+    onward: bool,
     horizon: f32,
     last_poke: f32,
     pokes: u8,
@@ -272,6 +276,8 @@ impl Brain {
             next_trip: 0.,
             next_meet: 4.,
             chase_until: 0.,
+            called_away: f32::NEG_INFINITY,
+            onward: false,
             horizon: 0.,
             last_poke: -10.,
             pokes: 0,
@@ -320,6 +326,19 @@ impl Brain {
         }
     }
 
+    /// Whether she has run up to this side of the screen, 1 being the right.
+    pub fn at_edge(&self, side: f32) -> bool {
+        self.act == Chase && self.x * side >= self.edge() - 0.01
+    }
+
+    /// The cursor went to the next screen. Give her the time to run there.
+    pub fn run_on(&mut self, seconds: f32) {
+        if self.chase_active {
+            self.chase_until = self.chase_until.max(self.clock + seconds);
+            self.called_away = self.clock;
+        }
+    }
+
     /// The window she is on and her own place in the world.
     pub fn seat(&self) -> Option<(u64, Vec2)> {
         self.support.map(|s| (s.id, Vec2::new(self.x, self.y)))
@@ -360,6 +379,8 @@ impl Brain {
 
     fn step_off(&mut self) {
         let speed = self.speed;
+        // The way to another screen may lead off a window, on either side.
+        let onward = self.chase_active && self.clock - self.called_away < 11.;
         if self.act == Hop {
             self.y += hop_height(self.t);
         }
@@ -367,6 +388,7 @@ impl Brain {
         self.enter(Drop);
         self.hard_landing = false;
         self.dizzy_drop = false;
+        self.onward = onward;
     }
 
     // One-way platforms. Test the horizontal position where the descending
@@ -489,6 +511,9 @@ impl Brain {
         // Catching the cursor or switching to unrelated play consumes it.
         if !matches!(next, Notice | Rise | Chase | Trip | Tiptoe | Leap | Pant) {
             self.chase_active = false;
+        }
+        if !matches!(next, Drop | Land) {
+            self.onward = false;
         }
         self.act = next;
         self.tail_grip = None;
@@ -676,6 +701,7 @@ impl Brain {
                 self.efforts = 0;
                 self.chase_active = true;
                 self.chase_until = self.clock + 11.;
+                self.called_away = f32::NEG_INFINITY;
                 self.mood.attention = 1.;
                 self.mood.curiosity = 1.;
                 self.next_meet = self.clock + 9.;
@@ -1259,6 +1285,12 @@ impl Brain {
                 }
             }
             Drop if self.y <= 0. => self.enter(Land),
+            Land if t >= 0.90 && self.onward && self.pointer.is_some() => {
+                self.efforts = 0;
+                self.chase_active = true;
+                self.chase_until = self.clock + 11.;
+                self.go(Chase);
+            }
             Land if t >= 0.90 => {
                 // An upset doll can turn her back without getting to her feet.
                 self.enter(if self.dizzy_drop {

@@ -18,7 +18,7 @@ use raw_window_handle::{
 use std::{cell::RefCell, collections::VecDeque, ffi::c_void, ptr::NonNull, rc::Rc, time::Instant};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-    backend::WaylandError,
+    backend::{ObjectId, WaylandError},
     protocol::{wl_compositor, wl_output, wl_pointer, wl_region, wl_registry, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
@@ -55,33 +55,48 @@ struct State {
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     outputs: Vec<OutputBinding>,
+    // The layer surface in use. One she has left can still report changes.
+    current: Option<ObjectId>,
+    focus: Option<ObjectId>,
     configure: Option<(u32, u32, u32)>,
     closed: bool,
     input: VecDeque<InputEvent>,
 }
 
+/// Pointer events, with the surface their position belongs to.
 enum InputEvent {
-    Enter(f64, f64),
-    Motion(f64, f64),
-    Leave,
+    Enter(ObjectId, f64, f64),
+    Motion(ObjectId, f64, f64),
+    Leave(ObjectId),
     Button(bool),
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,
-        _: &wl_registry::WlRegistry,
+        registry: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_registry::Event::Global {
                 name,
                 interface,
                 version,
-            } => state.globals.push((name, interface, version)),
+            } => {
+                // Monitors can be connected at any time.
+                if interface == "wl_output" {
+                    state.outputs.push(OutputBinding {
+                        global: name,
+                        proxy: registry.bind(name, version.min(4), qh, name),
+                        name: None,
+                        scale: 1,
+                    });
+                }
+                state.globals.push((name, interface, version));
+            }
             wl_registry::Event::GlobalRemove { name } => {
                 state.outputs.retain(|output| output.global != name);
             }
@@ -212,20 +227,31 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
     ) {
         match event {
             wl_pointer::Event::Enter {
+                surface,
                 surface_x,
                 surface_y,
                 ..
-            } => state
-                .input
-                .push_back(InputEvent::Enter(surface_x, surface_y)),
+            } => {
+                state.focus = Some(surface.id());
+                state
+                    .input
+                    .push_back(InputEvent::Enter(surface.id(), surface_x, surface_y));
+            }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
-            } => state
-                .input
-                .push_back(InputEvent::Motion(surface_x, surface_y)),
-            wl_pointer::Event::Leave { .. } => state.input.push_back(InputEvent::Leave),
+            } => {
+                if let Some(surface) = state.focus.clone() {
+                    state
+                        .input
+                        .push_back(InputEvent::Motion(surface, surface_x, surface_y));
+                }
+            }
+            wl_pointer::Event::Leave { surface, .. } => {
+                state.focus = None;
+                state.input.push_back(InputEvent::Leave(surface.id()));
+            }
             wl_pointer::Event::Button {
                 button,
                 state: value,
@@ -242,12 +268,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for State {
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for State {
     fn event(
         state: &mut Self,
-        _: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if state.current != Some(layer_surface.id()) {
+            return;
+        }
         match event {
             zwlr_layer_surface_v1::Event::Configure {
                 serial,
@@ -261,15 +290,102 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for State {
     }
 }
 
+/// One transparent surface. It stays on the output it was opened on.
+struct Overlay {
+    surface: wl_surface::WlSurface,
+    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    viewport: Option<wp_viewport::WpViewport>,
+}
+
+impl Overlay {
+    /// Returns the surface and the logical size the compositor gave it.
+    fn open(
+        queue: &mut EventQueue<State>,
+        state: &mut State,
+        output: Option<&wl_output::WlOutput>,
+        exclusive_zone: i32,
+        scale: f64,
+    ) -> Result<(Self, (u32, u32))> {
+        let qh = queue.handle();
+        let compositor = state.compositor.clone().context("no wl_compositor")?;
+        let layer_shell = state.layer_shell.clone().context("no layer shell")?;
+        let surface = compositor.create_surface(&qh, ());
+        let layer_surface = layer_shell.get_layer_surface(
+            &surface,
+            output,
+            zwlr_layer_shell_v1::Layer::Overlay,
+            "net.mercen.migu".into(),
+            &qh,
+            (),
+        );
+        layer_surface.set_anchor(
+            zwlr_layer_surface_v1::Anchor::Top
+                | zwlr_layer_surface_v1::Anchor::Bottom
+                | zwlr_layer_surface_v1::Anchor::Left
+                | zwlr_layer_surface_v1::Anchor::Right,
+        );
+        layer_surface.set_exclusive_zone(exclusive_zone);
+        layer_surface
+            .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+        layer_surface.set_size(0, 0);
+        let viewport = state
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&surface, &qh, ()));
+        surface.set_buffer_scale(if viewport.is_some() {
+            1
+        } else {
+            scale.ceil().max(1.0) as i32
+        });
+        // An explicit empty region is what makes the uncovered surface
+        // click-through; a null region means the whole surface.
+        let empty = compositor.create_region(&qh, ());
+        surface.set_input_region(Some(&empty));
+        surface.commit();
+        empty.destroy();
+
+        let overlay = Self {
+            surface,
+            layer_surface,
+            viewport,
+        };
+        let previous = state.current.replace(overlay.layer_surface.id());
+        state.configure = None;
+        for _ in 0..8 {
+            if let Err(error) = queue.roundtrip(state) {
+                return Err(anyhow!("Wayland layer configure: {error}"));
+            }
+            if let Some((serial, width, height)) = state.configure.take() {
+                overlay.layer_surface.ack_configure(serial);
+                return Ok((overlay, (width, height)));
+            }
+        }
+        state.current = previous;
+        overlay.destroy();
+        Err(NoOutput.into())
+    }
+
+    fn destroy(self) {
+        self.layer_surface.destroy();
+        if let Some(viewport) = self.viewport {
+            viewport.destroy();
+        }
+        self.surface.destroy();
+    }
+}
+
 pub struct Layer {
     conn: Connection,
     queue: EventQueue<State>,
     qh: QueueHandle<State>,
     state: State,
-    surface: wl_surface::WlSurface,
-    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    overlay: Overlay,
+    // Surfaces she has left, oldest first. The mouse button that carries her
+    // was pressed on the first, and only that one hears when it is let go.
+    retired: Vec<Overlay>,
+    // An output that did not take the overlay. Don't ask it on every frame.
+    refused: Option<String>,
     compositor: wl_compositor::WlCompositor,
-    viewport: Option<wp_viewport::WpViewport>,
     compositor_ipc: Compositor,
     output_global: Option<u32>,
     output_name: String,
@@ -331,22 +447,6 @@ impl Layer {
         let seat = global(&state, "wl_seat").map(|(name, version)| {
             registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(9), &qh, ())
         });
-        for (name, interface, version) in state.globals.clone() {
-            if interface == "wl_output" {
-                let proxy = registry.bind::<wl_output::WlOutput, u32, State>(
-                    name,
-                    version.min(4),
-                    &qh,
-                    name,
-                );
-                state.outputs.push(OutputBinding {
-                    global: name,
-                    proxy,
-                    name: None,
-                    scale: 1,
-                });
-            }
-        }
         state.seat = seat;
         queue
             .roundtrip(&mut state)
@@ -390,63 +490,14 @@ impl Layer {
         };
 
         let compositor = state.compositor.as_ref().unwrap().clone();
-        let layer_shell = state.layer_shell.as_ref().unwrap().clone();
-        let surface = compositor.create_surface(&qh, ());
-        let output_proxy = output.map(|o| &o.proxy);
-        let layer_surface = layer_shell.get_layer_surface(
-            &surface,
-            output_proxy,
-            zwlr_layer_shell_v1::Layer::Overlay,
-            "net.mercen.migu".into(),
-            &qh,
-            (),
-        );
-        layer_surface.set_anchor(
-            zwlr_layer_surface_v1::Anchor::Top
-                | zwlr_layer_surface_v1::Anchor::Bottom
-                | zwlr_layer_surface_v1::Anchor::Left
-                | zwlr_layer_surface_v1::Anchor::Right,
-        );
-        // Zero stands on top of the panels, -1 covers them.
-        layer_surface.set_exclusive_zone(if compositor_ipc.respects_panels() {
-            0
-        } else {
-            -1
-        });
-        layer_surface
-            .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
-        layer_surface.set_size(0, 0);
-        let viewport = state
-            .viewporter
-            .as_ref()
-            .map(|viewporter| viewporter.get_viewport(&surface, &qh, ()));
-        let buffer_scale = if viewport.is_some() {
+        let proxy = output.map(|o| o.proxy.clone());
+        let zone = exclusive_zone(&compositor_ipc);
+        let (overlay, (width, height)) =
+            Overlay::open(&mut queue, &mut state, proxy.as_ref(), zone, scale)?;
+        let buffer_scale = if overlay.viewport.is_some() {
             1
         } else {
             scale.ceil().max(1.0) as i32
-        };
-        surface.set_buffer_scale(buffer_scale);
-        // An explicit empty region is what makes the uncovered surface
-        // click-through; a null region means the whole surface.
-        let empty = compositor.create_region(&qh, ());
-        surface.set_input_region(Some(&empty));
-        surface.commit();
-        empty.destroy();
-        let _ = conn.flush();
-
-        let mut configure = None;
-        for _ in 0..8 {
-            queue
-                .roundtrip(&mut state)
-                .map_err(|e| anyhow!("Wayland layer configure: {e}"))?;
-            if let Some((serial, width, height)) = state.configure.take() {
-                layer_surface.ack_configure(serial);
-                configure = Some((width, height));
-                break;
-            }
-        }
-        let Some((width, height)) = configure else {
-            return Err(NoOutput.into());
         };
         let fallback = preferred.as_ref().map(|o| (o.width, o.height));
         let logical = match (width, height, fallback) {
@@ -454,11 +505,11 @@ impl Layer {
             (_, _, Some((w, h))) if w > 0. && h > 0. => (w.round() as u32, h.round() as u32),
             _ => (1, 1),
         };
-        if let Some(viewport) = &viewport {
+        if let Some(viewport) = &overlay.viewport {
             viewport.set_destination(logical.0 as i32, logical.1 as i32);
         }
-        let physical = physical_size(logical, scale, viewport.is_some());
-        let dpi = if viewport.is_some() {
+        let physical = physical_size(logical, scale, overlay.viewport.is_some());
+        let dpi = if overlay.viewport.is_some() {
             scale
         } else {
             f64::from(buffer_scale)
@@ -474,10 +525,10 @@ impl Layer {
             queue,
             qh,
             state,
-            surface,
-            layer_surface,
+            overlay,
+            retired: Vec::new(),
+            refused: None,
             compositor,
-            viewport,
             compositor_ipc,
             output_global,
             output_name,
@@ -521,7 +572,7 @@ impl Layer {
         let display = self.conn.backend().display_ptr();
         let display = NonNull::new(display.cast())
             .ok_or_else(|| anyhow!("Wayland display pointer is null"))?;
-        let surface = self.surface.id().as_ptr();
+        let surface = self.overlay.surface.id().as_ptr();
         let surface = NonNull::new(surface.cast())
             .ok_or_else(|| anyhow!("Wayland surface pointer is null"))?;
         Ok((display, surface))
@@ -593,9 +644,19 @@ impl Layer {
         let mut exact_motion = Vec2::ZERO;
         let mut events = Vec::new();
         let factor = self.dpi as f32;
+        let here = self.overlay.surface.id();
         while let Some(input) = self.state.input.pop_front() {
             match input {
-                InputEvent::Enter(x, y) | InputEvent::Motion(x, y) => {
+                // Positions on a surface she has left mean nothing here.
+                InputEvent::Enter(surface, ..) | InputEvent::Motion(surface, ..)
+                    if surface != here => {}
+                InputEvent::Leave(surface) if surface != here => {
+                    // The hold was taken away, so no release will follow.
+                    if std::mem::take(&mut self.pointer_down) {
+                        events.push(Event::Button(false));
+                    }
+                }
+                InputEvent::Enter(_, x, y) | InputEvent::Motion(_, x, y) => {
                     let logical = Vec2::new(x as f32, y as f32);
                     let pos = logical * factor;
                     if self.pointer_inside
@@ -609,7 +670,7 @@ impl Layer {
                     self.override_cursor = None;
                     events.push(Event::PointerMoved(pos));
                 }
-                InputEvent::Leave => {
+                InputEvent::Leave(_) => {
                     if self.pointer_inside || self.pointer_down {
                         self.pointer_inside = false;
                         if !self.pointer_down {
@@ -661,7 +722,7 @@ impl Layer {
             self.calib_screen = 0.;
         }
         if let Some((serial, width, height)) = self.state.configure.take() {
-            self.layer_surface.ack_configure(serial);
+            self.overlay.layer_surface.ack_configure(serial);
             let logical = match (width, height) {
                 (w, h) if w > 0 && h > 0 => (w, h),
                 _ => self.logical,
@@ -690,6 +751,107 @@ impl Layer {
         events
     }
 
+    /// Whether a point, in pixels of this overlay, is on another output.
+    pub fn beyond(&self, point: Vec2) -> bool {
+        self.compositor_ipc
+            .crossing(&self.output_name, self.global(point))
+            .is_some()
+    }
+
+    /// Follow a point, in pixels of this overlay, to the output it is on now.
+    /// Returns the same point in pixels of the overlay there. The caller has
+    /// to draw on the new surface, and then `forget` the old one.
+    pub fn cross(&mut self, point: Vec2) -> Option<Vec2> {
+        let global = self.global(point);
+        let output = self.compositor_ipc.crossing(&self.output_name, global)?;
+        self.enter(output)
+            .then(|| (global - self.output_origin) * self.dpi as f32)
+    }
+
+    /// The side on which the next output lies on the way to a point: 1 for
+    /// the right, -1 for the left.
+    pub fn doorway(&self, point: Vec2) -> Option<f32> {
+        let (side, output) = self
+            .compositor_ipc
+            .neighbour(&self.output_name, self.global(point))?;
+        (self.refused.as_ref() != Some(&output.name)).then_some(side)
+    }
+
+    /// Move to that output. The same rules apply as after `cross`.
+    pub fn step_over(&mut self, point: Vec2) -> bool {
+        self.compositor_ipc
+            .neighbour(&self.output_name, self.global(point))
+            .is_some_and(|(_, output)| self.enter(output))
+    }
+
+    fn global(&self, point: Vec2) -> Vec2 {
+        point / self.dpi as f32 + self.output_origin
+    }
+
+    fn enter(&mut self, output: compositor::Output) -> bool {
+        if self.refused.as_ref() == Some(&output.name) {
+            return false;
+        }
+        if let Err(error) = self.move_to(&output) {
+            eprintln!("Could not move to {}: {error:#}", output.name);
+            self.refused = Some(output.name);
+            return false;
+        }
+        self.refused = None;
+        true
+    }
+
+    // A layer surface cannot change its output, so open another one.
+    fn move_to(&mut self, output: &compositor::Output) -> Result<()> {
+        let (global, proxy) = self
+            .state
+            .outputs
+            .iter()
+            .find(|o| o.name.as_deref() == Some(output.name.as_str()))
+            .map(|o| (o.global, o.proxy.clone()))
+            .context("Wayland does not know this monitor")?;
+        let scale = output.scale.max(1.);
+        let zone = exclusive_zone(&self.compositor_ipc);
+        let (overlay, size) =
+            Overlay::open(&mut self.queue, &mut self.state, Some(&proxy), zone, scale)?;
+        self.retired
+            .push(std::mem::replace(&mut self.overlay, overlay));
+        self.output_global = Some(global);
+        self.output_name.clone_from(&output.name);
+        self.output_origin = output.origin;
+        self.logical = if size.0 > 0 && size.1 > 0 {
+            size
+        } else {
+            (output.width.round() as u32, output.height.round() as u32)
+        };
+        self.scale = scale;
+        self.update_output_geometry();
+        self.last_region = None;
+        self.pointer_inside = false;
+        self.pointer_pos = None;
+        self.override_cursor = None;
+        self.own_window = None;
+        self.window_revision = None;
+        self.refresh_cursor();
+        Ok(())
+    }
+
+    /// Close the surfaces she has left, except the first `keep`. Nothing may
+    /// draw on them any more.
+    pub fn forget(&mut self, keep: usize) {
+        if self.retired.len() <= keep {
+            return;
+        }
+        for overlay in self.retired.drain(keep..) {
+            overlay.destroy();
+        }
+        if keep == 0 {
+            // Its release would have come from the surface closed just now.
+            self.pointer_down &= self.pointer_inside;
+        }
+        let _ = self.conn.flush();
+    }
+
     pub(super) fn same_output(&self, other: &Self) -> bool {
         self.output_global.is_some() && self.output_global == other.output_global
     }
@@ -716,19 +878,19 @@ impl Layer {
 
     fn update_output_geometry(&mut self) {
         let logical = self.logical;
-        self.physical = physical_size(logical, self.scale, self.viewport.is_some());
-        self.buffer_scale = if self.viewport.is_some() {
+        self.physical = physical_size(logical, self.scale, self.overlay.viewport.is_some());
+        self.buffer_scale = if self.overlay.viewport.is_some() {
             1
         } else {
             self.scale.ceil().max(1.0) as i32
         };
-        self.dpi = if self.viewport.is_some() {
+        self.dpi = if self.overlay.viewport.is_some() {
             self.scale
         } else {
             f64::from(self.buffer_scale)
         };
-        self.surface.set_buffer_scale(self.buffer_scale);
-        if let Some(viewport) = &self.viewport {
+        self.overlay.surface.set_buffer_scale(self.buffer_scale);
+        if let Some(viewport) = &self.overlay.viewport {
             viewport.set_destination(logical.0 as i32, logical.1 as i32);
         }
         if let Some(cursor) = &mut self.motion_cursor {
@@ -874,12 +1036,17 @@ impl Layer {
         for &(x, y, width, height) in &known {
             region.add(x, y, width, height);
         }
-        self.surface.set_input_region(Some(&region));
-        self.surface.commit();
+        self.overlay.surface.set_input_region(Some(&region));
+        self.overlay.surface.commit();
         region.destroy();
         self.last_region = Some(known);
         let _ = self.conn.flush();
     }
+}
+
+/// Zero stands on top of the panels, -1 covers them.
+fn exclusive_zone(compositor: &Compositor) -> i32 {
+    if compositor.respects_panels() { 0 } else { -1 }
 }
 
 fn physical_size(logical: (u32, u32), scale: f64, viewporter: bool) -> (u32, u32) {

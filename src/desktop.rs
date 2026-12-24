@@ -354,7 +354,13 @@ impl Desktop {
     }
 
     pub fn pixels_per_unit(&self) -> f32 {
-        pixels_per_unit(self.area().scale)
+        let scale = self.area().scale;
+        if self.uses_window() {
+            pixels_per_unit(scale)
+        } else {
+            // Wayland outputs share logical units, not pixels.
+            scale as f32
+        }
     }
 
     pub fn view(&self, zoom: f32) -> View {
@@ -460,6 +466,10 @@ impl Desktop {
 
     fn place(&mut self, window: &Window, now: Instant) {
         self.align(window);
+        self.look_again(now);
+    }
+
+    fn look_again(&mut self, now: Instant) {
         self.next_windows = now;
         self.windows.clear();
         self.fullscreen = false;
@@ -506,6 +516,12 @@ impl Desktop {
         p: Vec2,
         dragged: bool,
     ) -> Option<Vec2> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            let at = layer.borrow_mut().cross(p)?;
+            self.look_again(now);
+            return Some(at);
+        }
         let window = window?;
         let from = self.area();
         let (i, at) = self
@@ -523,6 +539,41 @@ impl Desktop {
         self.screens.swap(0, i);
         self.place(window, now);
         Some(at)
+    }
+
+    /// The side of this screen that leads to the one with this point, if she
+    /// can run there: 1 for the right, -1 for the left.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn doorway(&self, p: Vec2) -> Option<f32> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().doorway(p);
+        }
+        None
+    }
+
+    /// Go through that doorway.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn step_over(&mut self, now: Instant, p: Vec2) -> bool {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            let moved = layer.borrow_mut().step_over(p);
+            if moved {
+                self.look_again(now);
+            }
+            return moved;
+        }
+        false
+    }
+
+    /// Whether another monitor she can be carried to has this point.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn beyond(&self, p: Vec2) -> bool {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().beyond(p);
+        }
+        false
     }
 
     pub fn cursor_position(&self) -> Option<Vec2> {
