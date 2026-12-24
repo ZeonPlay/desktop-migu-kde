@@ -38,7 +38,7 @@ The menu offers **Open Download Page** if the installed app lacks the publisher�
 | Cheer her up | Move the cursor back and forth in short strokes over her head. |
 | Mute or quit | Turn off **Settings → Sound effects** or choose **Quit Migu**. |
 
-On macOS, Windows and X11, Migu starts on your primary monitor. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
+On macOS, Windows and X11, Migu starts on the monitor you last carried her to, or on your primary monitor if that one is disconnected. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
 
 All the Migus share a single tray icon, size and sound settings. Quit and reopen the app to start with one Migu at your last chosen size. The tutorial uses the default size so the instructions stay visible. In windowed mode, press `S` to cycle through the four sizes.
 
@@ -97,6 +97,18 @@ On Wayland, compositors that expose global cursor coordinates or `ext-image-copy
 - **Device permissions matter.** systemd’s `uaccess` grants the active user read and write access to those devices. Migu opens them read-only, but other programs running under the same account can use those permissions too.
 - To remove the rule, quit Migu and run the installer with `--remove-input-access`. If access persists, reconnect the device or restart your system, then check again with `migu --check-input`.
 
+#### Migu on GNOME Wayland
+
+GNOME doesn’t tell apps where the cursor and other windows are, so Migu needs a small Shell extension. Install the app, run this from the repository root, then log out and back in. In a release archive, run `./install-gnome.sh` instead. It targets GNOME 46 or later.
+
+```sh
+tools/install-gnome.sh
+```
+
+Turn the extension on to call Migu and off to send her away. If she’s already playing in a window, she moves to the desktop with everyone she’s with. To start her at login, turn that on in her menu. Her menu appears in the GNOME top bar. Launch with `--windowed` to keep Migu in a window independent of the extension. The extension reports only cursor and window positions and whether the primary mouse button is down, never titles or contents. It answers only the installed app, so a build that isn’t installed opens in a window. This isn’t a complete barrier against other programs running as the same user.
+
+The app updater doesn’t update the extension. To update it, run the installer from the new release and log out and back in. If you change the display scale and dragging or sitting on windows stops lining up, restart Migu.
+
 Linux desktop features depend on your compositor.
 
 | Session | Desktop support |
@@ -104,6 +116,7 @@ Linux desktop features depend on your compositor.
 | niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. On builds that expose `ext-image-copy-capture` cursor sessions, she reads exact cursor positions for every output without pointer permissions. Older builds need pointing device access and estimate the cursor position outside her window. |
 | Hyprland | Full desktop support. Migu uses wlr-layer-shell and Hyprland IPC to track windows, global cursor coordinates and full-screen state. |
 | KDE Plasma 6 on Wayland | Full desktop support, including standing on panels. A KWin script reads window positions and global cursor coordinates while Migu is running. |
+| GNOME on Wayland | Runs on Xwayland beside a Shell extension that reads window positions and global cursor coordinates. The extension also calls Migu and sends her away. Without it, she opens in a window. |
 | X11 | Requires a compositor and an EWMH-compatible window manager. |
 | Other Wayland sessions | With wlr-layer-shell, Migu plays on the floor and stays clear of space reserved for panels. She can respond to shakes over an empty desktop with pointing device access, but cannot read window positions or global cursor coordinates. Without wlr-layer-shell, she opens in a window. |
 

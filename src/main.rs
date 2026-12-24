@@ -37,7 +37,7 @@ mod update;
 mod voice;
 
 use anyhow::{Context, Result};
-use desktop::Desktop;
+use desktop::{Desktop, DisplayUse};
 use glam::Vec2;
 use guide::{Card, Guide};
 use lesson::Lesson;
@@ -490,8 +490,13 @@ impl Stage {
             .winit_window()
             .and_then(|lesson| desktop.locate(lesson, self.view.screen(hand)))
             .or_else(|| desktop.cursor_position());
-        let at = at.map(|p| desktop.follow(window, now, p).unwrap_or(p));
+        let at = at.map(|p| desktop.follow(window, now, p, true).unwrap_or(p));
         home.set_visible(true);
+        // An X11 window manager ignores the level of a window it has not seen.
+        #[cfg(target_os = "linux")]
+        if let Some(window) = home.winit_window() {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
         let pane = std::mem::replace(&mut self.pane, home);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
@@ -633,6 +638,10 @@ impl Stage {
     // Native mouse events stop as soon as the surface passes clicks through.
     // Sample position only, so a wave in empty space can still summon Migu.
     fn poll_desktop(&mut self) -> Result<()> {
+        let waiting = self.waiting.as_ref().map(|(_, desktop)| desktop);
+        if let Some(desktop) = self.desktop.as_ref().or(waiting) {
+            desktop.watch();
+        }
         self.carry();
         self.watch_lesson();
         let Some(desktop) = &mut self.desktop else {
@@ -759,7 +768,7 @@ impl Stage {
         ) && self.touch.accepts_mouse(self.start.elapsed().as_secs_f32())
             && let Some(pos) = desktop.cursor_position()
         {
-            hand = desktop.follow(window, now, pos);
+            hand = desktop.follow(window, now, pos, self.pet.brain.act == brain::Action::Hold);
             switched |= hand.is_some();
             if switched {
                 desktop.carried = desktop.pressed;
@@ -771,7 +780,7 @@ impl Stage {
             && !switched
             && !desktop.fullscreen
             && let Some(pos) = desktop.contact(&self.pet.brain, &self.view)
-            && desktop.follow(window, now, pos).is_some()
+            && desktop.follow(window, now, pos, false).is_some()
         {
             desktop.scan(now, true);
             switched = true;
@@ -1182,6 +1191,8 @@ struct App {
     updates: update::Updates,
     start_on_login: bool,
     settings: Settings,
+    // Shared launch preference, independent of each pet's current screen.
+    display: Option<String>,
     proxy: Proxy,
     error: Option<anyhow::Error>,
 }
@@ -1198,14 +1209,29 @@ impl App {
     }
 
     fn save_settings(&mut self) {
-        self.settings.save();
+        self.settings.save(self.display.as_deref());
         for stage in &mut self.stages {
             stage.apply_settings(self.settings);
         }
     }
 
+    fn carried_to(&mut self, el: &ActiveEventLoop, usage: DisplayUse) -> Option<String> {
+        let desktops = self.stages.iter_mut().filter_map(|s| s.desktop.as_mut());
+        desktop::carried_to(el, desktops, usage)
+    }
+
+    fn remember_display(&mut self, el: &ActiveEventLoop, usage: DisplayUse) {
+        if let Some(display) = self.carried_to(el, usage)
+            && self.display.as_ref() != Some(&display)
+        {
+            self.display = Some(display);
+            self.settings.save(self.display.as_deref());
+        }
+    }
+
     fn add(&mut self, el: &ActiveEventLoop) -> Result<()> {
-        let desktop = Desktop::new(el);
+        let pending = self.carried_to(el, DisplayUse::Add);
+        let desktop = Desktop::new(el, pending.as_deref().or(self.display.as_deref()));
         let first = self.stages.is_empty();
         let tutorial = first && !self.settings.tutorial_done;
         let attributes = Window::default_attributes().with_title(strings::PRODUCT);
@@ -1330,6 +1356,12 @@ impl ApplicationHandler<Command> for App {
                     return el.exit();
                 }
             }
+            // Only a new process can move from Wayland to Xwayland.
+            #[cfg(target_os = "linux")]
+            Command::ToDesktop => {
+                self.error = Some(desktop::Lost.into());
+                return el.exit();
+            }
             Command::Quit => return el.exit(),
         }
         // Native checkboxes can uncheck themselves when clicked again.
@@ -1409,9 +1441,12 @@ impl ApplicationHandler<Command> for App {
             el.exit();
         }
     }
-    fn exiting(&mut self, _: &ActiveEventLoop) {
+    fn exiting(&mut self, el: &ActiveEventLoop) {
+        self.remember_display(el, DisplayUse::Quit(Instant::now()));
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.launch_count = self.stages.len();
+        if !self.stages.is_empty() {
+            self.launch_count = self.stages.len();
+        }
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1447,6 +1482,7 @@ impl ApplicationHandler<Command> for App {
             self.settings.tutorial_done = true;
             self.save_settings();
         }
+        self.remember_display(el, DisplayUse::Save(now));
         self.company.update(&mut self.stages, now);
         el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -1466,7 +1502,7 @@ fn main() -> Result<()> {
     };
     #[cfg(windows)]
     desktop::identify();
-    let mut settings = Settings::load();
+    let (mut settings, display) = Settings::load();
     if std::env::args_os().any(|s| s == "--tutorial") {
         settings.tutorial_done = false;
     }
@@ -1485,10 +1521,20 @@ fn main() -> Result<()> {
                 ActivationPolicy::Regular
             });
     }
+    #[cfg(target_os = "linux")]
+    if desktop::requested() && desktop::shell::get().is_some() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // Wayland has no way to place her or keep her on top. Xwayland does.
+        builder.with_x11();
+    }
     let event_loop = builder.build()?;
     #[cfg(target_os = "macos")]
     reopen::install(event_loop.create_proxy());
     instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        desktop::shell::wait_for_extension(event_loop.create_proxy());
+    }
     let mut app = App {
         stages: Vec::new(),
         launch_count: update::launch_count(),
@@ -1500,6 +1546,7 @@ fn main() -> Result<()> {
             false
         }),
         settings,
+        display,
         proxy: event_loop.create_proxy(),
         error: None,
     };

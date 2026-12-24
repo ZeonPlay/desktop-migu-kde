@@ -16,6 +16,8 @@ use std::{
 
 const OWNER: &str = "instance.lock";
 const REQUESTS: &str = "instance-requests";
+/// Set by the Shell extension, which only makes sure that she is here.
+const CALLED: &str = "MIGU_CALLED";
 
 /// The primary process owns the lock for its full lifetime. A secondary
 /// process appends one byte to the mailbox and returns `None`.
@@ -105,8 +107,10 @@ fn acquire_in(directory: &Path) -> Result<Option<Instance>> {
             }))
         }
         Err(TryLockError::WouldBlock) => {
-            requests.seek(SeekFrom::End(0))?;
-            requests.write_all(&[1])?;
+            if std::env::var_os(CALLED).is_none() {
+                requests.seek(SeekFrom::End(0))?;
+                requests.write_all(&[1])?;
+            }
             Ok(None)
         }
         Err(TryLockError::Error(error)) => Err(error.into()),

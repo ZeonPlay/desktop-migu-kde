@@ -16,6 +16,9 @@ pub enum Command {
     Update,
     /// Lets a background update task refresh the native menu on the UI loop.
     UpdateReady,
+    /// The Shell extension has come while she is in a window.
+    #[cfg(target_os = "linux")]
+    ToDesktop,
     Quit,
 }
 
@@ -53,7 +56,7 @@ fn update_item(language: Language, status: Status) -> (String, bool) {
     }
 }
 
-const WEBSITE: &str = "https://migu.mercen.net";
+pub const WEBSITE: &str = "https://migu.mercen.net";
 
 pub(crate) fn open_url(url: &'static str) {
     use std::process::Command;
@@ -272,6 +275,7 @@ mod native {
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
+    use crate::desktop::shell;
     use anyhow::Result;
     use ksni::{
         Icon, MenuItem,
@@ -280,7 +284,7 @@ mod native {
     };
     use std::sync::Mutex;
 
-    struct Item {
+    pub struct Item {
         language: Language,
         settings: Settings,
         start_on_login: bool,
@@ -398,7 +402,46 @@ mod native {
         }
     }
 
-    pub struct Tray(Handle<Item>);
+    pub enum Tray {
+        Item(Handle<Item>),
+        /// GNOME shows no tray icons by itself, so the extension has a menu.
+        Panel(&'static std::sync::Arc<shell::Shell>, Language),
+    }
+
+    fn panel(
+        language: Language,
+        settings: Settings,
+        start_on_login: bool,
+        multiple: bool,
+        status: Status,
+    ) -> Vec<shell::Entry> {
+        let text = language.strings();
+        let item = |id: &str, label: &str, state| (id.into(), label.into(), String::new(), state);
+        let (update_text, update_enabled) = update_item(language, status);
+        let version = format!("{PRODUCT} v{}", update::VERSION);
+        let mut menu = vec![
+            item("version", &version, -2),
+            item("update", &update_text, if update_enabled { -1 } else { -2 }),
+            item("", "", -1),
+        ];
+        menu.extend(size_options(language, settings.size_percent).map(
+            |(percent, label, checked)| {
+                let id = format!("{}{percent}", shell::SIZE);
+                (id, label, text.size.into(), i32::from(checked))
+            },
+        ));
+        menu.extend([
+            item("sound", text.sound, i32::from(settings.sound)),
+            item("startup", text.start_on_login, i32::from(start_on_login)),
+            item("website", text.website, -1),
+            item("", "", -1),
+        ]);
+        if multiple {
+            menu.push(item("remove", text.remove, -1));
+        }
+        menu.push(item("quit", text.quit, -1));
+        menu
+    }
 
     impl Tray {
         pub fn new(
@@ -407,6 +450,21 @@ mod native {
             start_on_login: bool,
             proxy: Proxy,
         ) -> Result<Self> {
+            // Keep the menu available even if a separate tray extension goes
+            // away. Explicit --windowed sessions stay independent of the Shell.
+            if crate::desktop::requested()
+                && let Some(shell) = shell::get()
+            {
+                shell.listen(proxy)?;
+                shell.show_menu(panel(
+                    language,
+                    settings,
+                    start_on_login,
+                    false,
+                    Status::Checking,
+                ));
+                return Ok(Self::Panel(shell, language));
+            }
             let icon = [24, 48]
                 .into_iter()
                 .map(|size| {
@@ -431,7 +489,7 @@ mod native {
                 status: Status::Checking,
                 proxy: Mutex::new(proxy),
             };
-            Ok(Self(item.spawn()?))
+            Ok(Self::Item(item.spawn()?))
         }
 
         pub fn set_state(
@@ -441,12 +499,58 @@ mod native {
             multiple: bool,
             status: Status,
         ) {
-            self.0.update(|item| {
-                item.multiple = multiple;
-                item.settings = settings;
-                item.start_on_login = start_on_login;
-                item.status = status;
-            });
+            match self {
+                Self::Item(item) => {
+                    item.update(|item| {
+                        item.multiple = multiple;
+                        item.settings = settings;
+                        item.start_on_login = start_on_login;
+                        item.status = status;
+                    });
+                }
+                Self::Panel(shell, language) => {
+                    shell.show_menu(panel(*language, settings, start_on_login, multiple, status));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_panel_follows_the_tray_menu() {
+            let menu = |startup, multiple, status| {
+                panel(
+                    Language::English,
+                    Settings::default(),
+                    startup,
+                    multiple,
+                    status,
+                )
+            };
+            let state = |menu: &[shell::Entry], id: &str| {
+                menu.iter().find(|entry| entry.0 == id).map(|entry| entry.3)
+            };
+            let one = menu(false, false, Status::Current);
+            assert_eq!(one[0].1, format!("{PRODUCT} v{}", update::VERSION));
+            assert_eq!(state(&one, "version"), Some(-2));
+            assert_eq!(state(&one, "startup"), Some(0));
+            assert_eq!(state(&one, "remove"), None);
+            // Launching the app again is the only way to add one more.
+            assert_eq!(state(&one, "add"), None);
+            let several = menu(true, true, Status::Current);
+            assert_eq!(state(&several, "startup"), Some(1));
+            assert_eq!(state(&several, "remove"), Some(-1));
+            for (status, expected) in [
+                (Status::Checking, -2),
+                (Status::Installing, -2),
+                (Status::Current, -1),
+                (Status::Available([1, 2, 3]), -1),
+            ] {
+                assert_eq!(state(&menu(false, false, status), "update"), Some(expected));
+            }
         }
     }
 }
