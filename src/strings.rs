@@ -26,6 +26,7 @@ pub struct Strings {
     pub update_install_failed: &'static str,
     pub update_manual: &'static str,
     pub sound: &'static str,
+    pub santa: &'static str,
     pub size: &'static str,
     pub settings: &'static str,
     pub sizes: [&'static str; 4],
@@ -74,6 +75,7 @@ impl Language {
                 update_install_failed: "업데이트 설치에 실패했어요. 다시 설치",
                 update_manual: "v{version} 다운로드 페이지 열기",
                 sound: "효과음",
+                santa: "산타 미쿠",
                 size: "크기",
                 settings: "설정",
                 sizes: ["작게", "기본", "크게", "아주 크게"],
@@ -101,6 +103,7 @@ impl Language {
                 update_install_failed: "Couldn’t install the update. Try Again",
                 update_manual: "Open Download Page for v{version}",
                 sound: "Sound effects",
+                santa: "Santa Miku",
                 size: "Size",
                 settings: "Settings",
                 sizes: ["Small", "Normal", "Large", "Huge"],
@@ -131,6 +134,7 @@ impl Language {
                 update_install_failed: "アップデートをインストールできませんでした。再試行",
                 update_manual: "v{version} のダウンロードページを開く",
                 sound: "効果音",
+                santa: "サンタミク",
                 size: "大きさ",
                 settings: "設定",
                 sizes: ["小さめ", "標準", "大きめ", "特大"],
@@ -155,6 +159,7 @@ impl Language {
                 update_install_failed: "无法安装更新。重试",
                 update_manual: "打开 v{version} 下载页面",
                 sound: "音效",
+                santa: "圣诞初音",
                 size: "大小",
                 settings: "设置",
                 sizes: ["小", "默认", "大", "特大"],
@@ -186,6 +191,7 @@ mod tests {
             let text = language.strings();
             assert!(!text.remove.is_empty() && text.remove != text.quit);
             assert!(text.update_available.contains("{version}"));
+            assert!(!text.santa.is_empty());
             assert!(text.quit.contains(name));
             assert!(text.steps[1].1.contains(name) && text.steps[4].1.contains(name));
         }
