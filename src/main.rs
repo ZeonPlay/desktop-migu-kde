@@ -492,6 +492,11 @@ impl Stage {
             .or_else(|| desktop.cursor_position());
         let at = at.map(|p| desktop.follow(window, now, p, true).unwrap_or(p));
         home.set_visible(true);
+        // An X11 window manager ignores the level of a window it has not seen.
+        #[cfg(target_os = "linux")]
+        if let Some(window) = home.winit_window() {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
         let pane = std::mem::replace(&mut self.pane, home);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
@@ -633,6 +638,10 @@ impl Stage {
     // Native mouse events stop as soon as the surface passes clicks through.
     // Sample position only, so a wave in empty space can still summon Migu.
     fn poll_desktop(&mut self) -> Result<()> {
+        let waiting = self.waiting.as_ref().map(|(_, desktop)| desktop);
+        if let Some(desktop) = self.desktop.as_ref().or(waiting) {
+            desktop.watch();
+        }
         self.carry();
         self.watch_lesson();
         let Some(desktop) = &mut self.desktop else {
@@ -1347,6 +1356,12 @@ impl ApplicationHandler<Command> for App {
                     return el.exit();
                 }
             }
+            // Only a new process can move from Wayland to Xwayland.
+            #[cfg(target_os = "linux")]
+            Command::ToDesktop => {
+                self.error = Some(desktop::Lost.into());
+                return el.exit();
+            }
             Command::Quit => return el.exit(),
         }
         // Native checkboxes can uncheck themselves when clicked again.
@@ -1429,7 +1444,9 @@ impl ApplicationHandler<Command> for App {
     fn exiting(&mut self, el: &ActiveEventLoop) {
         self.remember_display(el, DisplayUse::Quit(Instant::now()));
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.launch_count = self.stages.len();
+        if !self.stages.is_empty() {
+            self.launch_count = self.stages.len();
+        }
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1504,10 +1521,20 @@ fn main() -> Result<()> {
                 ActivationPolicy::Regular
             });
     }
+    #[cfg(target_os = "linux")]
+    if desktop::requested() && desktop::shell::get().is_some() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // Wayland has no way to place her or keep her on top. Xwayland does.
+        builder.with_x11();
+    }
     let event_loop = builder.build()?;
     #[cfg(target_os = "macos")]
     reopen::install(event_loop.create_proxy());
     instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        desktop::shell::wait_for_extension(event_loop.create_proxy());
+    }
     let mut app = App {
         stages: Vec::new(),
         launch_count: update::launch_count(),
