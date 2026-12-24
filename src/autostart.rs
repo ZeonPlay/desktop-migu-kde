@@ -126,7 +126,10 @@ pub fn set_enabled(enabled: bool) -> Result<()> {
             Err(e) => Err(e).with_context(|| format!("remove {}", file.display())),
         };
     }
-    let text = entry(&env::current_exe()?)?;
+    let exe = env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    let exe = crate::appimage::path().unwrap_or(exe);
+    let text = entry(&exe)?;
     write_entry(&file, &text).with_context(|| format!("register {}", file.display()))
 }
 
