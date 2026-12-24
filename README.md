@@ -27,7 +27,11 @@ The tutorial opens on your first launch. Pick Migu up at the end to bring her on
 
 ### Updates
 
-Click the Migu icon in the system tray to see your current version. This fork checks [its own releases](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest) at launch and every 12 hours after that. When a new version appears, **Open Download Page** takes you to the new AppImage. Nothing is downloaded or replaced on its own.
+Click the Migu icon in the system tray to see your current version. This fork checks [its own releases](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest) at launch and every 12 hours after that. When a new version appears, choose **Update to vX.Y.Z-kde.N and Restart**. Only then is the new AppImage downloaded. Its size, SHA-256 digest and signature are checked before it takes the place of the old file, under the same name. If anything fails, the current one stays.
+
+The menu offers **Open Download Page** instead if the AppImage or the release is not signed, if Migu cannot write to the folder the AppImage is in, or if `curl`, `sha256sum` or OpenSSH’s `ssh-keygen` is missing from `/usr/bin`. AppImages up to v0.1.0-kde.4 have to be replaced by hand once.
+
+To publish a release, raise the number in `src/update/mod.rs`, run the KDE build workflow on `main`, and attach the AppImage, its `.sig` and `SHA256SUMS` to a release with the tag it was signed for. [Signing updates](#signing-updates) explains the key.
 
 ## Playing with Migu
 

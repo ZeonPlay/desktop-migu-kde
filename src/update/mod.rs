@@ -37,6 +37,15 @@ const ASSET: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     ""
 };
 
+/// An AppImage is replaced by another one, not by the archive.
+fn asset() -> String {
+    #[cfg(target_os = "linux")]
+    if crate::appimage::path().is_some() {
+        return format!("Desktop-Migu-{}.AppImage", std::env::consts::ARCH);
+    }
+    ASSET.to_owned()
+}
+
 pub fn launch_count() -> usize {
     #[cfg(target_os = "linux")]
     let default = crate::desktop::launch_count();

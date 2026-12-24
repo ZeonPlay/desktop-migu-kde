@@ -120,7 +120,7 @@ pub(super) fn check() -> Result<Option<Release>> {
         output.stdout.len() <= MAX_METADATA,
         "release metadata was too large"
     );
-    parse(&output.stdout, super::ASSET, super::VERSION)
+    parse(&output.stdout, &super::asset(), super::VERSION)
 }
 
 fn parse(input: &[u8], asset_name: &str, current: &str) -> Result<Option<Release>> {

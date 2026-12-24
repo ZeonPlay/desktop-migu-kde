@@ -1,6 +1,6 @@
 //! Download beside the installation, so a verified replacement can be swapped
 //! in on the same volume. Never write inside the running signed bundle.
-use super::{ASSET, COUNT, release::Release, system};
+use super::{ASSET, COUNT, asset, release::Release, system};
 use anyhow::{Context, Result, ensure};
 use std::{
     env, fs,
@@ -12,6 +12,10 @@ use std::{
 const BINARY: &str = "Contents/MacOS/migu";
 
 fn installation() -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(image) = crate::appimage::path() {
+        return Ok(image);
+    }
     let exe = env::current_exe()?;
     #[cfg(unix)]
     let exe = exe.canonicalize()?;
@@ -86,10 +90,26 @@ impl Prepared {
     pub(super) fn download(release: &Release) -> Result<Self> {
         let target = installation()?;
         let staging = Staging::new(target.parent().context("Missing parent")?)?;
-        let archive = staging.0.join(ASSET);
+        let archive = staging.0.join(asset());
         release.download(&archive)?;
+        #[cfg(target_os = "linux")]
+        if archive.extension().is_some_and(|ext| ext == "AppImage") {
+            return Self::image(staging, target, archive);
+        }
         let candidate = extract(&archive, &staging.0, release.version)?;
         fs::remove_file(archive)?;
+        Ok(Self {
+            staging,
+            target,
+            candidate,
+        })
+    }
+
+    // The download is the program itself, without a mode of its own.
+    #[cfg(target_os = "linux")]
+    fn image(staging: Staging, target: PathBuf, candidate: PathBuf) -> Result<Self> {
+        fs::set_permissions(&candidate, fs::metadata(&target)?.permissions())?;
+        check_binary(&candidate)?;
         Ok(Self {
             staging,
             target,
@@ -340,6 +360,36 @@ mod tests {
             let actual = restart.command.get_envs().find(|(key, _)| *key == COUNT);
             assert_eq!(actual.unwrap().1.unwrap(), count.to_string().as_str());
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_downloaded_image_takes_the_place_of_the_running_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, fixture) = fixture();
+        let Prepared {
+            staging,
+            target,
+            candidate,
+        } = fixture;
+        let (staged, ran) = (staging.0.clone(), target.with_extension("ran"));
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(
+            &candidate,
+            "#!/bin/sh\necho $MIGU_UPDATED_COUNT > \"$0.ran\"\n",
+        )
+        .unwrap();
+        let prepared = Prepared::image(staging, target.clone(), candidate).unwrap();
+        prepared.activate(3).unwrap().launch().unwrap();
+        let written = || fs::read_to_string(&ran).unwrap_or_default();
+        for _ in 0..200 {
+            if !written().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(written(), "3\n");
+        assert!(!staged.exists());
     }
 
     #[test]

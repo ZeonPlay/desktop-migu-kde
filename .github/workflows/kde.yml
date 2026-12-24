@@ -12,10 +12,21 @@ jobs:
     name: AppImage
     # An old glibc keeps the AppImage usable on most distributions.
     runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Read the release tag
+        id: release
+        run: |
+          set -eu
+          base=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -n 1)
+          fork=$(sed -n 's/^pub const VERSION: .*"-kde\.\([0-9]*\)");$/\1/p' src/update/mod.rs)
+          tag="v$base-kde.$fork"
+          printf '%s\n' "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+-kde\.[0-9]+$'
+          echo "tag=$tag" | tee -a "$GITHUB_OUTPUT"
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -30,6 +41,7 @@ jobs:
       - name: Package
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          MIGU_UPDATE_PUBLIC_KEY: ${{ vars.MIGU_UPDATE_PUBLIC_KEY }}
         run: |
           APPIMAGETOOL="$RUNNER_TEMP/appimagetool" tools/package-appimage.sh
           cd dist && sha256sum Desktop-Migu-x86_64.AppImage | tee SHA256SUMS
@@ -39,6 +51,45 @@ jobs:
           path: |
             dist/Desktop-Migu-x86_64.AppImage
             dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 3
+
+  # The signature only fits a release with this very tag. This job never runs
+  # code from the repository, since it can read the key.
+  sign:
+    name: Sign AppImage
+    needs: appimage
+    if: vars.MIGU_UPDATE_PUBLIC_KEY != '' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: UpdateSigning
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+      - name: Sign and verify
+        env:
+          MIGU_UPDATE_PUBLIC_KEY: ${{ vars.MIGU_UPDATE_PUBLIC_KEY }}
+          MIGU_UPDATE_SIGNING_KEY: ${{ secrets.MIGU_UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.appimage.outputs.tag }}
+        run: |
+          set -eu
+          test -n "$MIGU_UPDATE_SIGNING_KEY"
+          key="$RUNNER_TEMP/migu-update-key"
+          allowed="$RUNNER_TEMP/migu-update-allowed-signers"
+          umask 077
+          trap 'rm -f "$key" "$allowed"' EXIT
+          printf '%s\n' "$MIGU_UPDATE_SIGNING_KEY" > "$key"
+          printf 'desktop-migu %s\n' "$MIGU_UPDATE_PUBLIC_KEY" > "$allowed"
+          name=Desktop-Migu-x86_64.AppImage
+          ssh-keygen -Y sign -q -f "$key" -n "desktop-migu/$TAG/$name" "dist/$name"
+          ssh-keygen -Y verify -f "$allowed" -I desktop-migu -n "desktop-migu/$TAG/$name" \
+            -s "dist/$name.sig" < "dist/$name"
+          echo "Signed for $TAG" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage-signature
+          path: dist/Desktop-Migu-x86_64.AppImage.sig
           if-no-files-found: error
           retention-days: 3
 
