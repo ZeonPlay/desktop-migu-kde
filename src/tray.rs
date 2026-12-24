@@ -450,6 +450,21 @@ mod native {
             start_on_login: bool,
             proxy: Proxy,
         ) -> Result<Self> {
+            // Keep the menu available even if a separate tray extension goes
+            // away. Explicit --windowed sessions stay independent of the Shell.
+            if crate::desktop::requested()
+                && let Some(shell) = shell::get()
+            {
+                shell.listen(proxy)?;
+                shell.show_menu(panel(
+                    language,
+                    settings,
+                    start_on_login,
+                    false,
+                    Status::Checking,
+                ));
+                return Ok(Self::Panel(shell, language));
+            }
             let icon = [24, 48]
                 .into_iter()
                 .map(|size| {
@@ -465,7 +480,6 @@ mod native {
                     })
                 })
                 .collect::<Result<_>>()?;
-            let commands = proxy.clone();
             let item = Item {
                 language,
                 settings,
@@ -475,24 +489,7 @@ mod native {
                 status: Status::Checking,
                 proxy: Mutex::new(proxy),
             };
-            let shell = shell::get();
-            if let Some(shell) = shell {
-                shell.listen(commands)?;
-            }
-            match (item.spawn(), shell) {
-                (Ok(item), _) => Ok(Self::Item(item)),
-                (Err(_), Some(shell)) => {
-                    shell.show_menu(panel(
-                        language,
-                        settings,
-                        start_on_login,
-                        false,
-                        Status::Checking,
-                    ));
-                    Ok(Self::Panel(shell, language))
-                }
-                (Err(e), None) => Err(e.into()),
-            }
+            Ok(Self::Item(item.spawn()?))
         }
 
         pub fn set_state(

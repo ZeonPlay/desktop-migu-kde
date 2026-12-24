@@ -2,7 +2,7 @@
 # Install the GNOME Shell extension for the current user, from the unpacked
 # Desktop Migu archive or from the source tree. The app is installed separately.
 set -eu
-here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 uuid=migu@mercen.net
 if [ -d "$here/$uuid" ]; then
   source="$here/$uuid"

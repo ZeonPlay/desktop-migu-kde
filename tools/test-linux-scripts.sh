@@ -3,7 +3,7 @@
 # user's XDG directories. Run with sh tools/test-linux-scripts.sh.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temp=$(mktemp -d "${TMPDIR:-/tmp}/migu-linux-scripts.XXXXXX")
 trap 'rm -rf "$temp"' EXIT
 
@@ -48,7 +48,7 @@ test -s "$project/dist/Desktop-Migu-Linux-x64.tar.gz"
 
 dollar='$'
 quote='"'
-backslash='\'
+backslash="\\"
 data="$temp/Data % dollar${dollar} quote${quote} slash${backslash}"
 bindir="$data/bin"
 datadir="$data/data"

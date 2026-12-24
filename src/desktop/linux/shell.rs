@@ -153,7 +153,7 @@ impl Shell {
             }
             state.wanted = false;
             let stale = std::mem::take(&mut state.stale);
-            let menu = state.menu.clone().filter(|_| stale);
+            let menu = state.menu.as_ref().filter(|_| stale).cloned();
             drop(state);
 
             let pointer = self.ask_pointer();

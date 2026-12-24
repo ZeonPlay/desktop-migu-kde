@@ -40,7 +40,7 @@ const INTERFACE = `
 
 export default class MiguExtension extends Extension {
     enable() {
-        this._pets = new Set();
+        this._pets = new Map();
         this._trusted ??= new Set();
         this._service = Gio.DBusExportedObject.wrapJSObject(INTERFACE, this);
         this._service.export(Gio.DBus.session, PATH);
@@ -73,6 +73,9 @@ export default class MiguExtension extends Extension {
         this._hideMenu();
         global.display.disconnect(this._created);
         this._created = null;
+        // The same windows survive a screen lock and are adopted again on unlock.
+        for (const [window, handler] of this._pets)
+            window.disconnect(handler);
         this._pets = null;
         this._over = null;
         Gio.DBus.session.unown_name(this._name);
@@ -104,11 +107,11 @@ export default class MiguExtension extends Extension {
     // She lives on the desktop, not on the workspace where she started. Her
     // tutorial is a normal window and stays where it is.
     _adopt(window) {
-        if (this._own(window) &&
+        if (!this._pets.has(window) && this._own(window) &&
             window.get_window_type() === Meta.WindowType.UTILITY) {
             window.stick();
-            this._pets.add(window);
-            window.connect('unmanaged', () => this._pets?.delete(window));
+            const handler = window.connect('unmanaged', () => this._pets.delete(window));
+            this._pets.set(window, handler);
         }
     }
 
@@ -120,7 +123,7 @@ export default class MiguExtension extends Extension {
             return;
         const hit = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
         let over = null;
-        for (const pet of this._pets) {
+        for (const pet of this._pets.keys()) {
             const actor = pet.get_compositor_private();
             if (hit && actor?.contains(hit))
                 over = pet;
@@ -193,7 +196,7 @@ export default class MiguExtension extends Extension {
     // Xwayland has its own, larger pixels on a scaled display. Her window knows
     // how many of them make up one of the stage.
     _scale() {
-        const window = this._pets.values().next().value ?? global.get_window_actors()
+        const window = this._pets.keys().next().value ?? global.get_window_actors()
             .map(actor => actor.meta_window).find(each => this._own(each));
         const frame = window?.get_frame_rect();
         if (frame?.width && window.stage_to_protocol_rect)
@@ -224,8 +227,7 @@ export default class MiguExtension extends Extension {
         return windows;
     }
 
-    // The app asks for this only if nothing shows its usual tray icon. It sends
-    // the whole menu again when a choice changes.
+    // The app sends the whole menu again when a choice changes.
     ShowMenuAsync([entries], invocation) {
         this._answer(invocation, app => {
             this._showMenu(app, entries);
