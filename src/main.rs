@@ -1644,6 +1644,7 @@ fn main() -> Result<()> {
     };
     event_loop.run_app(&mut app)?;
     let error = app.error.take();
+    #[cfg(target_os = "linux")]
     let count = app.launch_count;
     let restart = app.updates.restart.take();
     // Leave the desktop tidy before anything else happens.
@@ -1652,7 +1653,7 @@ fn main() -> Result<()> {
     // A replacement launched before the instance lock is released would
     // just ask this process for one more pet.
     if let Some(restart) = restart {
-        return restart.launch(count);
+        return restart.launch();
     }
     match error {
         #[cfg(target_os = "linux")]

@@ -15,7 +15,7 @@ use std::{
 };
 
 /// This fork adds its own release number. Raise it together with the tag.
-pub const VERSION: &str = concat!(env!("MIGU_VERSION"), "-kde.4");
+pub const VERSION: &str = concat!(env!("MIGU_VERSION"), "-kde.1");
 /// X.Y.Z, then the fork's number or 0.
 pub type Version = [u32; 4];
 const RELEASES: &str = "https://github.com/ZeonPlay/desktop-migu-kde/releases/latest";
