@@ -2,14 +2,9 @@
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
-> **KDE Plasma fork.** Support for KDE Plasma 6 on Wayland started here and is now part of [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu). This fork follows the original and adds a ready-made AppImage. Linux support began in [nuarthy/desktop-migu-linux](https://github.com/nuarthy/desktop-migu-linux).
+> **KDE Plasma fork** of [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu). It follows the original and adds an AppImage that updates itself from the tray, and a Migu who moves between monitors on KDE Plasma Wayland.
 >
-> - On Plasma she notices the pointer anywhere on screen, sits on windows and follows them, stands on top of the panels, and steps aside for fullscreen apps.
-> - KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only. No titles or window contents, and no change to your KDE settings.
->
-> **[Download the AppImage](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest)**, make it executable and open it. Use her tray icon to mute or quit. To build it yourself, run `cargo run --release --locked` or `tools/package-appimage.sh`.
->
-> All credit for Migu goes to the original author Mercen, designer Yomene and modeler BlueCu. See [CREDITS](CREDITS.md).
+> **[Download the AppImage](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest/download/Desktop-Migu-x86_64.AppImage)** · [All releases](https://github.com/ZeonPlay/desktop-migu-kde/releases) · [Try her in your browser](https://migu.mercen.net) (Mercen’s site)
 
 <img align="right" src="web/public/images/still.png" alt="Migu sitting down" width="160">
 
@@ -19,9 +14,13 @@ Shake your cursor from side to side two or three times. When Migu runs over and 
 
 ## Get started
 
-Download the [Mac ZIP for Apple silicon](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-macOS-arm64.zip) or the [Windows x64 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip). Unzip it and open `Desktop Migu.app` or `Desktop Migu.exe`.
+1. Download [Desktop-Migu-x86_64.AppImage](https://github.com/ZeonPlay/desktop-migu-kde/releases/latest/download/Desktop-Migu-x86_64.AppImage).
+2. Make it executable: `chmod +x Desktop-Migu-x86_64.AppImage`.
+3. Open it. Her tray icon has the settings and **Quit Migu**.
 
-On Linux x64, look for `Desktop-Migu-Linux-x64.tar.gz` on the [latest release page](https://github.com/mercen-lee/desktop-migu/releases/latest). Extract it and run `./migu` from the extracted directory. If the archive is missing, [build from source](#build-from-source). The [Fedora guide](#running-on-fedora) covers dependencies and desktop support.
+Keep it in a folder you can write to, such as `~/Applications`, so she can update herself. You need a 64-bit PC (x86_64) with glibc 2.35 or newer and working graphics drivers. What she can do on your desktop depends on the [session](#calling-migu-on-wayland).
+
+This fork has no macOS or Windows downloads. Get those, and the Linux `tar.gz` with its installer, from [the original’s releases](https://github.com/mercen-lee/desktop-migu/releases/latest).
 
 The tutorial opens on your first launch. Pick Migu up at the end to bring her onto your desktop.
 
@@ -47,7 +46,9 @@ To publish a release, raise the number in `src/update/mod.rs`, run the KDE build
 | Cheer her up | Move the cursor back and forth in short strokes over her head. |
 | Mute or quit | Turn off **Settings → Sound effects** or choose **Quit Migu**. |
 
-On macOS, Windows and X11, Migu starts on your primary monitor. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
+On macOS, Windows and X11, Migu starts on your primary monitor. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display she starts on, and only KDE Plasma can move her to another one. There she can run to a monitor on the left or right when you call. Carry her to one above or below.
+
+On KDE Plasma, KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only, and leaves your KDE settings alone.
 
 All the Migus share a single tray icon, size and sound settings. Quit and reopen the app to start with one Migu at your last chosen size. The tutorial uses the default size so the instructions stay visible. In windowed mode, press `S` to cycle through the four sizes.
 
@@ -150,6 +151,10 @@ For the initial setup, set the Vercel project root to the repository root and co
 Users must install the first version containing the trusted public key manually. Builds without the key offer manual downloads only. If you change the signing key, apps that trust the old key cannot install updates signed by the new one.
 
 ## Credits and licensing
+
+Original app by **Mercen** · [mercen-lee/desktop-migu](https://github.com/mercen-lee/desktop-migu)
+
+Linux support began in [nuarthy/desktop-migu-linux](https://github.com/nuarthy/desktop-migu-linux)
 
 Design by **Yomene** · [X](https://x.com/vocaloid_x39) · [Instagram](https://www.instagram.com/yomene_39/)
 
