@@ -159,6 +159,37 @@ fn surface_format(
     .find(|&format| (!transparent || format != Rgb10a2Unorm) && formats.contains(&format))
 }
 
+// Only retry failures specific to the overlay. A broken model, device or
+// ordinary window must still return the original error.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct OverlayUnavailable;
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for OverlayUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Desktop overlay unavailable")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn with_window_fallback(result: Result<()>, windowed: impl FnOnce() -> Result<()>) -> Result<()> {
+    match result {
+        Err(error) if error.is::<OverlayUnavailable>() => {
+            eprintln!("{error:#}. Opening in a window.");
+            windowed().with_context(|| format!("Windowed startup also failed after {error:#}"))
+        }
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_surface_error(count: usize, error: &anyhow::Error) -> bool {
+    // Outdated and lost surfaces are reconfigured by draw(). An output
+    // disconnect (desktop::Lost) or an exhausted device affects the group.
+    count > 1 && matches!(error.downcast_ref(), Some(wgpu::SurfaceError::Other))
+}
+
 /// A native surface and what it shows.
 struct Pane {
     // The surface must drop before the Wayland layer it was created from.
@@ -335,7 +366,12 @@ impl Stage {
             home.set_cursor_hittest(false)?;
         }
         let surface = home.create_surface(&instance)?;
-        let (adapter, device, queue, rig) = if let Some(first) = others.first() {
+        // A second launch may target a different output. Check presentation
+        // support before sharing the first window's GPU with the new surface.
+        let shared = others.first();
+        #[cfg(target_os = "linux")]
+        let shared = shared.filter(|stage| stage.adapter.is_surface_supported(&surface));
+        let (adapter, device, queue, rig) = if let Some(first) = shared {
             (
                 first.adapter.clone(),
                 first.renderer.d.clone(),
@@ -349,7 +385,7 @@ impl Stage {
             let adapter = render::adapter(&instance, Some(&surface)).await?;
             #[cfg(target_os = "linux")]
             let adapter = if transparent && !home.is_layer() {
-                desktop::x11_adapter(&instance, &surface, adapter)?
+                desktop::x11_adapter(&instance, &surface, adapter).context(OverlayUnavailable)?
             } else {
                 adapter
             };
@@ -357,7 +393,25 @@ impl Stage {
             let rig = Rig::for_christmas(santa)?;
             (adapter, device, queue, Rc::new(rig))
         };
-        let mut pane = Pane::new(home, surface, &adapter, &device, transparent)?;
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("MIGU_TRACE").is_some() {
+            let info = adapter.get_info();
+            eprintln!(
+                "[migu] {} ({:?}, {}), overlay: {transparent}, alpha: {:?}",
+                info.name,
+                info.backend,
+                info.driver,
+                surface.get_capabilities(&adapter).alpha_modes
+            );
+        }
+        let pane = Pane::new(home, surface, &adapter, &device, transparent);
+        #[cfg(target_os = "linux")]
+        let pane = if transparent {
+            pane.context(OverlayUnavailable)
+        } else {
+            pane
+        };
+        let mut pane = pane?;
         let mut waiting = None;
         if let Some(window) = lesson {
             let target = PaneTarget::Window(window);
@@ -1281,8 +1335,27 @@ impl App {
     }
 
     fn add(&mut self, el: &ActiveEventLoop) -> Result<()> {
+        // Keep later launches in the same windowed session. A tutorial with
+        // a hidden desktop pane is still an overlay session.
+        #[cfg(target_os = "linux")]
+        if self
+            .stages
+            .first()
+            .is_some_and(|s| s.desktop.is_none() && s.waiting.is_none())
+        {
+            return self.add_stage(el, None);
+        }
         let pending = self.carried_to(el, DisplayUse::Add);
         let desktop = Desktop::new(el, pending.as_deref().or(self.display.as_deref()));
+        // A stage isn't registered until initialization succeeds. Drop the
+        // failed surface and its Wayland connection before creating another.
+        let result = self.add_stage(el, desktop);
+        #[cfg(target_os = "linux")]
+        let result = with_window_fallback(result, || self.add_stage(el, None));
+        result
+    }
+
+    fn add_stage(&mut self, el: &ActiveEventLoop, desktop: Option<Desktop>) -> Result<()> {
         let first = self.stages.is_empty();
         let tutorial = first && !self.settings.tutorial_done;
         let attributes = Window::default_attributes().with_title(strings::PRODUCT);
@@ -1352,6 +1425,23 @@ impl App {
         self.stages.push(stage);
         self.company.changed(self.stages.len(), Instant::now());
         Ok(())
+    }
+
+    fn stage_failed(&mut self, el: &ActiveEventLoop, index: usize, error: anyhow::Error) {
+        #[cfg(target_os = "linux")]
+        if isolated_surface_error(self.stages.len(), &error) {
+            eprintln!(
+                "Closing Migu {} after a presentation error: {error:#}",
+                index + 1
+            );
+            self.remove(index);
+            self.sync_tray();
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = index;
+        self.error = Some(error);
+        el.exit();
     }
 
     fn remove(&mut self, index: usize) {
@@ -1500,8 +1590,7 @@ impl ApplicationHandler<Command> for App {
             }
         }
         if let Err(e) = self.stages[index].handle(event) {
-            self.error = Some(e);
-            el.exit();
+            self.stage_failed(el, index, e);
         }
     }
     fn exiting(&mut self, el: &ActiveEventLoop) {
@@ -1528,7 +1617,7 @@ impl ApplicationHandler<Command> for App {
         if let Some(update) = self.updates.next_check() {
             wake = wake.min(update);
         }
-        for s in &mut self.stages {
+        for (index, s) in self.stages.iter_mut().enumerate() {
             if now >= s.next {
                 let result = if s.hidden {
                     // An unplugged display may leave its overlay occluded.
@@ -1538,8 +1627,10 @@ impl ApplicationHandler<Command> for App {
                     s.update(now)
                 };
                 if let Err(e) = result {
-                    self.error = Some(e);
-                    el.exit();
+                    self.stage_failed(el, index, e);
+                    if !el.exiting() {
+                        el.set_control_flow(ControlFlow::Poll);
+                    }
                     return;
                 }
             }

@@ -125,6 +125,8 @@ Linux 桌面模式在不同合成器上的支持范围不同。
 
 在 X11 上使用 Mesa 24.0.2 之前的软件 Vulkan 驱动 lavapipe 时，透明窗口可能无法显示，应用会自动切换到 OpenGL。这种情况下 Fedora 还需要 `mesa-libEGL` 和 `mesa-dri-drivers`。
 
+如果显卡驱动不支持透明窗口，Migu 会在普通窗口中打开。再次启动时，会在同一会话中添加一个窗口。要查看图形后端及其支持的透明度模式，请在首次启动时运行 `MIGU_TRACE=1 ./migu`。
+
 托盘图标显示在支持 StatusNotifierItem D-Bus 的面板或 Shell 中，例如 Noctalia 和 Waybar。即使没有托盘，程序也会继续运行。
 
 ### 网页演示

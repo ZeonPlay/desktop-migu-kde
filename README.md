@@ -124,6 +124,8 @@ Linux desktop features depend on your compositor.
 
 On X11, transparent windows can disappear with Mesa’s software Vulkan driver (lavapipe) before version 24.0.2. The app switches to OpenGL automatically in that case. Fedora users need `mesa-libEGL` and `mesa-dri-drivers` for this fallback.
 
+If the graphics driver cannot provide a transparent surface, Migu opens in a regular window. Launching again adds another window to the same session. To see the graphics backend and supported alpha modes, start the first copy with `MIGU_TRACE=1 ./migu`.
+
 The tray icon appears in panels and shells that support StatusNotifierItem over D-Bus, including Noctalia and Waybar. Migu keeps running even without a tray.
 
 ### Web demo

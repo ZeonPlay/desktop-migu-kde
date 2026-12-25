@@ -42,6 +42,34 @@ fn surface_format_preserves_overlay_alpha() {
     assert_eq!(surface_format(&[Rgb10a2Unorm], false), Some(Rgb10a2Unorm));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn only_overlay_setup_errors_retry_in_a_window() {
+    let unavailable = || Err(anyhow::anyhow!("no alpha mode").context(OverlayUnavailable));
+    with_window_fallback(unavailable(), || Ok(())).unwrap();
+    with_window_fallback(Ok(()), || panic!("already started")).unwrap();
+    let fatal = Err(anyhow::anyhow!("cannot load model"));
+    let error = with_window_fallback(fatal, || panic!("not an overlay error")).unwrap_err();
+    assert_eq!(error.to_string(), "cannot load model");
+    let failed = with_window_fallback(unavailable(), || anyhow::bail!("no GPU")).unwrap_err();
+    let chain = format!("{failed:#}");
+    assert!(chain.contains("no alpha mode") && chain.contains("no GPU"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_extra_surface_does_not_take_down_the_group() {
+    use wgpu::SurfaceError;
+    let surface = anyhow::Error::from(SurfaceError::Other);
+    assert!(isolated_surface_error(2, &surface));
+    assert!(!isolated_surface_error(1, &surface));
+    assert!(!isolated_surface_error(
+        2,
+        &SurfaceError::OutOfMemory.into()
+    ));
+    assert!(!isolated_surface_error(2, &desktop::Lost.into()));
+}
+
 fn rig() -> &'static Rig {
     static R: OnceLock<Rig> = OnceLock::new();
     R.get_or_init(|| Rig::load().unwrap())
