@@ -300,7 +300,9 @@ fn keeps_x11_alpha(info: &wgpu::AdapterInfo) -> bool {
     const NVIDIA: u32 = 0x10de;
     match info.backend {
         wgpu::Backend::Gl => info.driver_info.contains("Mesa "),
-        wgpu::Backend::Vulkan => info.vendor == NVIDIA,
+        // Mesa NVK reports the same PCI vendor. Only opt in the Vulkan
+        // driver that has been verified to preserve the X11 alpha channel.
+        wgpu::Backend::Vulkan => info.vendor == NVIDIA && info.driver == "NVIDIA",
         _ => false,
     }
 }
@@ -775,6 +777,11 @@ mod tests {
             backend: wgpu::Backend::Vulkan,
         };
         assert!(keeps_x11_alpha(&info));
+        for driver in ["NVK", "Mesa NVK", ""] {
+            info.driver = driver.into();
+            assert!(!keeps_x11_alpha(&info));
+        }
+        info.driver = "NVIDIA".into();
         info.backend = wgpu::Backend::Gl;
         assert!(!keeps_x11_alpha(&info));
         info.driver_info = "4.5 (Core Profile) Mesa 23.2.1".into();
