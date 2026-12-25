@@ -192,7 +192,8 @@ impl Pane {
             .into_iter()
             .find(|a| capabilities.alpha_modes.contains(a));
             #[cfg(target_os = "linux")]
-            let alpha = alpha.or_else(|| desktop::x11_gl_alpha(target.winit_window()?, adapter));
+            let alpha =
+                alpha.or_else(|| desktop::x11_opaque_alpha(target.winit_window()?, adapter));
             config.alpha_mode = alpha.context("Transparent window unavailable. Try --windowed")?;
         }
         config.format = surface_format(&capabilities.formats, transparent)
