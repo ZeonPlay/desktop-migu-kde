@@ -70,6 +70,52 @@ fn imported_animation_drape_and_contacts() {
 }
 
 #[test]
+fn publishing_reuses_vertices_and_keeps_display_effects() {
+    let r = rig();
+    let mut p = pet();
+    let storage = p.drawing.points.as_ptr();
+    let mut displayed = p.drawing.clone();
+    displayed.comics = false;
+    let mut art = doodles::Art::default();
+    art.pop(doodles::Mark::Love, 1., 12);
+    art.advance();
+    art.paint(r, &mut displayed, &p.brain);
+    assert!(!displayed.sprites.is_empty());
+    let sprites = displayed.sprites.as_ptr();
+    let view = View::new(1024, 704, 1.);
+    let effects = |d: &render::Drawing| {
+        d.sprites
+            .iter()
+            .map(|s| s.instance(&view, d))
+            .collect::<Vec<_>>()
+    };
+    let original = effects(&displayed);
+    steps(&mut p, 8);
+    assert_eq!(storage, p.drawing.points.as_ptr());
+    displayed.copy_pose(&p.drawing);
+    assert_eq!(displayed.points, p.drawing.points);
+    assert_ne!(displayed.points.as_ptr(), storage);
+    assert_eq!(displayed.bounds(), p.drawing.bounds());
+    assert!(!displayed.comics);
+    assert_eq!(displayed.sprites.as_ptr(), sprites);
+    assert_eq!(effects(&displayed), original);
+}
+
+#[test]
+fn triangle_lookup_preserves_vertex_order_in_both_outfits() {
+    let santa = Rig::for_christmas(true).unwrap();
+    for r in [rig(), &santa] {
+        let points: Vec<_> = r.skin.iter().map(|v| v.bind).collect();
+        let (triangles, remainder) = r.indices.as_chunks::<3>();
+        assert!(remainder.is_empty());
+        for (i, triangle) in triangles.iter().enumerate() {
+            let expected = [0, 1, 2].map(|k| points[triangle[k] as usize]);
+            assert_eq!(r.triangle(&points, 3 * i), expected);
+        }
+    }
+}
+
+#[test]
 fn santa_outfit_keeps_the_plush_animation_and_interactions() -> anyhow::Result<()> {
     let santa = Rig::for_christmas(true)?;
     assert!(santa.santa && !rig().santa);

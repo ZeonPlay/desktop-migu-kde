@@ -681,8 +681,14 @@ impl Rig {
             }
         }
     }
+    #[inline]
     pub fn triangle(&self, pts: &[Vec3], tri: usize) -> [Vec3; 3] {
-        [0, 1, 2].map(|k| pts[self.indices[tri + k] as usize])
+        let ids = &self.indices[tri..tri + 3];
+        [
+            pts[ids[0] as usize],
+            pts[ids[1] as usize],
+            pts[ids[2] as usize],
+        ]
     }
     // The Christmas belt replaces the side ribbon. Keep the ribbon's contact
     // geometry for posing, but exclude it from drawing and picking.

@@ -85,6 +85,17 @@ impl Drawing {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
+    // Publish geometry without replacing the display's sprite list or
+    // allocating a new vertex buffer for each animation tick.
+    pub fn copy_pose(&mut self, pose: &Self) {
+        self.points.clone_from(&pose.points);
+        *self = Self {
+            points: std::mem::take(&mut self.points),
+            sprites: std::mem::take(&mut self.sprites),
+            comics: self.comics,
+            ..*pose
+        };
+    }
     pub fn finish_pose(&mut self, lo: Vec2, hi: Vec2) {
         self.revision = Self::next_revision();
         self.bounds = (lo, hi);

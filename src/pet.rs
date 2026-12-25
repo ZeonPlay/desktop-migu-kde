@@ -356,13 +356,9 @@ impl Pet {
         self.effects.reposition(&self.brain, r, &mut self.drawing);
     }
     fn publish(&mut self) {
-        let comics = self.drawing.comics;
-        let sprites = std::mem::take(&mut self.drawing.sprites);
-        self.drawing = self.live.clone();
+        self.drawing.copy_pose(&self.live);
         self.published_turn = self.posed_turn;
         self.pending_drag = None;
-        self.drawing.comics = comics;
-        self.drawing.sprites = sprites;
     }
     fn sample(&mut self, r: &Rig) {
         let b = &self.brain;
