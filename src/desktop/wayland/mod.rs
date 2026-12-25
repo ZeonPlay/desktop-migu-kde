@@ -2,6 +2,7 @@
 //! same wgpu renderer as the X11, Windows and macOS desktop windows, but
 //! Wayland does not let a client position an ordinary window or pass clicks
 //! through it selectively, so the overlay is its own protocol surface.
+mod capture;
 pub mod compositor;
 pub mod input;
 mod kwin;
@@ -55,6 +56,7 @@ struct State {
     seat: Option<wl_seat::WlSeat>,
     pointer: Option<wl_pointer::WlPointer>,
     outputs: Vec<OutputBinding>,
+    capture: Option<capture::CursorCapture>,
     configure: Option<(u32, u32, u32)>,
     closed: bool,
     input: VecDeque<InputEvent>,
@@ -70,20 +72,38 @@ enum InputEvent {
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,
-        _: &wl_registry::WlRegistry,
+        registry: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         match event {
             wl_registry::Event::Global {
                 name,
                 interface,
                 version,
-            } => state.globals.push((name, interface, version)),
+            } => {
+                // Bind outputs on arrival, including those added after startup.
+                if interface == "wl_output" {
+                    state.outputs.push(OutputBinding {
+                        global: name,
+                        proxy: registry.bind(name, version.min(4), qh, name),
+                        name: None,
+                        scale: 1,
+                    });
+                }
+                state.globals.push((name, interface, version));
+            }
             wl_registry::Event::GlobalRemove { name } => {
-                state.outputs.retain(|output| output.global != name);
+                state.globals.retain(|(id, _, _)| *id != name);
+                if let Some(i) = state.outputs.iter().position(|o| o.global == name) {
+                    state.capture = None;
+                    let output = state.outputs.remove(i);
+                    if output.proxy.version() >= 3 {
+                        output.proxy.release();
+                    }
+                }
             }
             _ => {}
         }
@@ -191,12 +211,20 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        if let wl_seat::Event::Capabilities { capabilities } = event
-            && let WEnum::Value(capabilities) = capabilities
-            && capabilities.contains(wl_seat::Capability::Pointer)
-            && state.pointer.is_none()
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
         {
-            state.pointer = Some(seat.get_pointer(qh, ()));
+            if capabilities.contains(wl_seat::Capability::Pointer) {
+                state
+                    .pointer
+                    .get_or_insert_with(|| seat.get_pointer(qh, ()));
+            } else if let Some(pointer) = state.pointer.take() {
+                state.capture = None;
+                if pointer.version() >= 3 {
+                    pointer.release();
+                }
+            }
         }
     }
 }
@@ -331,22 +359,6 @@ impl Layer {
         let seat = global(&state, "wl_seat").map(|(name, version)| {
             registry.bind::<wl_seat::WlSeat, _, _>(name, version.min(9), &qh, ())
         });
-        for (name, interface, version) in state.globals.clone() {
-            if interface == "wl_output" {
-                let proxy = registry.bind::<wl_output::WlOutput, u32, State>(
-                    name,
-                    version.min(4),
-                    &qh,
-                    name,
-                );
-                state.outputs.push(OutputBinding {
-                    global: name,
-                    proxy,
-                    name: None,
-                    scale: 1,
-                });
-            }
-        }
         state.seat = seat;
         queue
             .roundtrip(&mut state)
@@ -356,7 +368,12 @@ impl Layer {
             return Err(NoOutput.into());
         }
 
-        let compositor_ipc = Compositor::detect();
+        let compositor_ipc = Compositor::detect(|name| {
+            state
+                .outputs
+                .iter()
+                .any(|o| o.name.as_deref() == Some(name))
+        });
         let preferred = compositor_ipc.focused_output();
         let chosen = preferred.as_ref().and_then(|preferred| {
             state
@@ -463,12 +480,8 @@ impl Layer {
         } else {
             f64::from(buffer_scale)
         };
+        state.sync_capture(&qh, compositor_ipc.capture_layout());
         let _ = conn.flush();
-        let motion = if compositor_ipc.supplies_cursor() {
-            None
-        } else {
-            Some(input::PointerInput::new())
-        };
         let mut layer = Self {
             conn,
             queue,
@@ -494,7 +507,7 @@ impl Layer {
             handover_hold: false,
             override_cursor: None,
             global_cursor: None,
-            motion,
+            motion: None,
             motion_cursor: None,
             motion_scale: 1.,
             calib_raw: 0.,
@@ -565,6 +578,13 @@ impl Layer {
         if let Err(error) = self.drain() {
             eprintln!("Wayland connection: {error}");
             self.pending_events.push_back(Event::Closed);
+        }
+        // A partial IPC/Wayland match must not disable relative input. Drop
+        // the device handles once exact tracking is available again.
+        if self.compositor_ipc.supplies_cursor() || self.state.capture.is_some() {
+            self.motion = None;
+        } else {
+            self.motion.get_or_insert_with(input::PointerInput::new);
         }
         let now = Instant::now();
         let raw_delta = self
@@ -738,14 +758,16 @@ impl Layer {
     }
 
     fn refresh_cursor(&mut self) {
-        if self.compositor_ipc.supports_surfaces() {
-            self.global_cursor = self
-                .compositor_ipc
-                .cursor()
-                .map(|global| (global - self.output_origin) * self.dpi as f32);
+        let global = if self.compositor_ipc.supplies_cursor() {
+            self.compositor_ipc.cursor()
         } else {
-            self.global_cursor = None;
-        }
+            self.state
+                .capture
+                .as_ref()
+                .and_then(capture::CursorCapture::global)
+        };
+        self.global_cursor =
+            global.map(|global| overlay_point(global, self.output_origin, self.dpi));
     }
 
     pub fn reports_windows(&self) -> bool {
@@ -753,7 +775,7 @@ impl Layer {
     }
 
     pub fn has_global_cursor(&self) -> bool {
-        self.compositor_ipc.supplies_cursor() && self.global_cursor.is_some()
+        self.global_cursor.is_some()
     }
 
     pub fn remote_motion(&self) -> Option<(Vec2, Vec2)> {
@@ -814,9 +836,14 @@ impl Layer {
                 self.pending_events.push_back(Event::Resized);
             }
         }
+        if !snapshot.outputs.is_empty() {
+            self.state.sync_capture(&self.qh, &snapshot.outputs);
+            // The cached overlay point uses both the new layout and the new DPI.
+            self.refresh_cursor();
+        }
         self.own_window = snapshot.own;
         if let Some(cursor) = snapshot.cursor {
-            self.global_cursor = Some((cursor - self.output_origin) * self.dpi as f32);
+            self.global_cursor = Some(overlay_point(cursor, self.output_origin, self.dpi));
         }
         Some((
             revision,
@@ -882,6 +909,10 @@ impl Layer {
     }
 }
 
+fn overlay_point(global: Vec2, output_origin: Vec2, dpi: f64) -> Vec2 {
+    (global - output_origin) * dpi as f32
+}
+
 fn physical_size(logical: (u32, u32), scale: f64, viewporter: bool) -> (u32, u32) {
     if viewporter {
         (
@@ -913,5 +944,21 @@ pub fn create_wgpu_surface(
                 raw_window_handle: raw_window,
             })
             .map_err(|e| anyhow!("Wayland wgpu surface: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_point_follows_output_origin_and_fractional_scale() {
+        let origin = Vec2::new(1920., 0.);
+        assert_eq!(
+            overlay_point(Vec2::new(2060., 200.), origin, 1.5),
+            Vec2::new(210., 300.)
+        );
+        assert_eq!(physical_size((1280, 720), 1.5, true), (1920, 1080));
+        assert_eq!(physical_size((1280, 720), 1.5, false), (2560, 1440));
     }
 }

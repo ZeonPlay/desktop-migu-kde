@@ -79,6 +79,8 @@ pub struct Window {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub output: Option<Output>,
+    /// All outputs in the compositor's logical layout, when reported.
+    pub outputs: Vec<Output>,
     pub windows: Vec<Window>,
     /// This process's own top-level window (the tutorial), when open.
     pub own: Option<LogicalRect>,
@@ -88,6 +90,7 @@ pub struct Snapshot {
 pub enum Compositor {
     Socket {
         output: Output,
+        outputs: Vec<Output>,
         windows: Sampler<Snapshot>,
         cursor: Option<Sampler<Vec2>>,
     },
@@ -96,7 +99,7 @@ pub enum Compositor {
 }
 
 impl Compositor {
-    pub fn detect() -> Self {
+    pub fn detect(bound: impl Fn(&str) -> bool) -> Self {
         // Pick the target output once at startup. After that, a stalled window
         // query must not delay either the next frame or a pointer update.
         if let Some((hyprland, output)) = Hyprland::connect() {
@@ -105,18 +108,20 @@ impl Compositor {
             if let Ok(windows) = Sampler::new(move || hyprland.snapshot(&name)) {
                 return Self::Socket {
                     output,
+                    outputs: Vec::new(),
                     windows,
                     cursor: Sampler::new(move || pointer.cursor()).ok(),
                 };
             }
         }
         if let Some(niri) = Niri::connect()
-            && let Some(output) = niri.focused_output()
+            && let Some((output, outputs)) = niri.opening_output(bound)
         {
             let name = output.name.clone();
             if let Ok(windows) = Sampler::new(move || niri.snapshot(&name)) {
                 return Self::Socket {
                     output,
+                    outputs,
                     windows,
                     cursor: None,
                 };
@@ -154,6 +159,14 @@ impl Compositor {
             Self::Socket { output, .. } => Some(output.clone()),
             Self::Kwin(kwin) => kwin.focused_output(),
             Self::Other => None,
+        }
+    }
+
+    /// Only niri provides an output layout for cursor sessions.
+    pub fn capture_layout(&self) -> &[Output] {
+        match self {
+            Self::Socket { outputs, .. } => outputs,
+            Self::Kwin(_) | Self::Other => &[],
         }
     }
 
@@ -431,6 +444,7 @@ fn parse_hyprland_snapshot(
     let windows = ranked.into_iter().map(|entry| entry.4).collect();
     Some(Snapshot {
         output: Some(output),
+        outputs: Vec::new(),
         windows,
         own,
         cursor: None,
@@ -494,9 +508,10 @@ impl Niri {
         Some((outputs, workspaces, windows))
     }
 
-    fn focused_output(&self) -> Option<Output> {
+    fn opening_output(&self, bound: impl Fn(&str) -> bool) -> Option<(Output, Vec<Output>)> {
         let (outputs, workspaces, _) = self.read_state()?;
-        parse_niri_output(&outputs, &workspaces)
+        let output = parse_niri_output(&outputs, &workspaces, bound)?;
+        Some((output, outputs))
     }
 
     fn snapshot(&self, output_name: &str) -> Option<Snapshot> {
@@ -536,7 +551,11 @@ fn parse_niri_outputs(value: &Value) -> Option<Vec<Output>> {
     Some(outputs)
 }
 
-fn parse_niri_output(outputs: &[Output], workspaces: &[Value]) -> Option<Output> {
+fn parse_niri_output(
+    outputs: &[Output],
+    workspaces: &[Value],
+    bound: impl Fn(&str) -> bool,
+) -> Option<Output> {
     let workspace = workspaces
         .iter()
         .find(|w| boolean(w, "is_focused") == Some(true))
@@ -546,8 +565,12 @@ fn parse_niri_output(outputs: &[Output], workspaces: &[Value]) -> Option<Output>
                 .find(|w| boolean(w, "is_active") == Some(true))
         });
     let name = workspace.and_then(|w| string(w, "output"));
-    name.and_then(|name| outputs.iter().find(|o| o.name == name).cloned())
-        .or_else(|| outputs.first().cloned())
+    // IPC can see a new focused output before wl_registry does. Use the
+    // same display for the layer and for subsequent IPC geometry queries.
+    name.and_then(|name| outputs.iter().find(|o| o.name == name && bound(name)))
+        .or_else(|| outputs.iter().find(|o| bound(&o.name)))
+        .or_else(|| outputs.first())
+        .cloned()
 }
 
 fn parse_niri_snapshot(
@@ -627,6 +650,7 @@ fn parse_niri_snapshot(
     let windows = ranked.into_iter().map(|entry| entry.4).collect();
     Some(Snapshot {
         output: Some(output),
+        outputs: outputs.to_vec(),
         windows,
         own,
         cursor: None,
@@ -740,6 +764,24 @@ mod tests {
     }
 
     #[test]
+    fn niri_opens_on_a_bound_display_while_the_focused_output_is_connecting() {
+        let outputs = parse_niri_outputs(&serde_json::json!({
+            "DP-1": {"name":"DP-1", "logical":{"x":0, "y":0, "width":1280, "height":720}},
+            "DP-2": {"name":"DP-2", "logical":{"x":1280, "y":0, "width":1280, "height":720}}
+        }))
+        .unwrap();
+        let workspaces = [serde_json::json!({"output":"DP-1","is_focused":true})];
+        let chosen = parse_niri_output(&outputs, &workspaces, |name| name == "DP-2").unwrap();
+        assert_eq!(chosen.name, "DP-2");
+        assert_eq!(
+            parse_niri_output(&outputs, &workspaces, |_| true)
+                .unwrap()
+                .name,
+            "DP-1"
+        );
+    }
+
+    #[test]
     fn niri_windows_use_output_origin_and_detect_fullscreen() {
         let outputs = parse_niri_outputs(&serde_json::json!({
             "DP-1": {
@@ -798,6 +840,7 @@ mod tests {
         ]);
         let snapshot =
             parse_niri_snapshot(&outputs, workspaces, windows.as_array().unwrap(), "DP-1").unwrap();
+        assert_eq!(snapshot.outputs, outputs);
         assert_eq!(snapshot.windows.len(), 1);
         assert_eq!(snapshot.windows[0].id, 11);
         assert!(snapshot.windows[0].fullscreen);
@@ -813,6 +856,7 @@ mod tests {
     fn physical_conversion_matches_overlay_pixels_at_fractional_scale() {
         let snapshot = Snapshot {
             output: None,
+            outputs: Vec::new(),
             windows: vec![Window {
                 id: 1,
                 rect: LogicalRect::new(1100., 150., 500., 400.),
