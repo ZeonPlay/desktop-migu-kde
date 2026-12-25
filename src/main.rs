@@ -820,9 +820,8 @@ impl Stage {
         Ok(moved)
     }
 
-    // The rig can wake at 120 Hz. Only a new exposure or a slide along with
-    // a window or the hand invalidates the window. An OS repaint always
-    // reuses the same drawing.
+    // The rig can wake at 120 Hz. Reuse the drawing between exposures,
+    // including when it slides or spins under the hand.
     fn update(&mut self, now: Instant) -> Result<()> {
         self.pump_platform(now)?;
         let mut slide = self.update_windows(now)?;
@@ -850,7 +849,9 @@ impl Stage {
         }
         self.sync_audio();
         self.poll_desktop()?;
+        let rotation = self.pet.drawing.rotation;
         slide += self.pet.stick();
+        let turned = self.pet.drawing.rotation != rotation;
         // Smaller steps than a quarter of a pixel cannot be seen.
         let slid = slide.length() * self.view.scale > 0.25;
         if slid {
@@ -868,7 +869,7 @@ impl Stage {
             self.pet.until_next()
         };
         self.next = now + Duration::from_secs_f32(interval);
-        if first || slid || previous != self.pet.frame || self.leaving.is_some() {
+        if first || slid || turned || previous != self.pet.frame || self.leaving.is_some() {
             if self.pane.is_layer() {
                 self.draw()?;
             } else {

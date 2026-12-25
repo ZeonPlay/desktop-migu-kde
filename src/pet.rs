@@ -11,6 +11,12 @@ use crate::{
 };
 use glam::{Mat4, Vec2, Vec3};
 
+struct Drag {
+    // Both values refer to the published mesh, before the on-screen transform.
+    pivot: Vec2,
+    shift: Vec2,
+}
+
 pub struct Pet {
     pub brain: Brain,
     pub voice: Voice,
@@ -22,7 +28,9 @@ pub struct Pet {
     pub drawing: Drawing,
     live: Drawing,
     // The last hand movement can arrive in the same event as the release.
-    pending_drag: Vec2,
+    pending_drag: Option<Drag>,
+    // The live mesh can turn several times before the next drawing is published.
+    published_turn: f32,
     live_capsules: Vec<Capsule>,
     animator: Animator,
     cel: Option<(u64, Acting)>,
@@ -69,7 +77,8 @@ impl Pet {
             pointer: Gesture::default(),
             drawing: Drawing::new(r),
             live: Drawing::new(r),
-            pending_drag: Vec2::ZERO,
+            pending_drag: None,
+            published_turn: 0.,
             live_capsules: vec![],
             animator: Animator::default(),
             cel: None,
@@ -95,7 +104,7 @@ impl Pet {
     pub fn physics_drawing(&self) -> &Drawing {
         &self.live
     }
-    /// Process every input, but only expose the result on the drawing clock.
+    /// Process every input. Apply the latest rigid motion once per update in stick.
     pub fn moved(&mut self, r: &Rig, q: Vec2, t: f32) -> bool {
         let b = &mut self.brain;
         let d = &mut self.live;
@@ -143,8 +152,11 @@ impl Pet {
         b.y = (lo.y + shift.y).max(0.);
         let changed = d.shift != shift;
         d.shift = shift;
-        if let Some(shown) = grip(&self.drawing) {
-            self.pending_drag = d.screen_point(anchor) - self.drawing.screen_point(shown);
+        if let Some(pivot) = grip(&self.drawing) {
+            self.pending_drag = Some(Drag {
+                pivot,
+                shift: d.screen_point(anchor) - pivot,
+            });
         }
         changed
     }
@@ -155,14 +167,17 @@ impl Pet {
     }
     /// Apply the latest hand movement once, even if the grip has since ended.
     pub fn stick(&mut self) -> Vec2 {
-        let by = std::mem::take(&mut self.pending_drag);
-        if by == Vec2::ZERO {
+        let Some(drag) = self.pending_drag.take() else {
             return Vec2::ZERO;
-        }
+        };
+        // Rotate the cached drawing around its own grip. Its vertices already
+        // include the roll at publication, so never accumulate per-input deltas.
+        let angle = crate::brain::wrap(self.roll() - self.published_turn);
+        self.drawing.turn(angle, drag.pivot);
         // The displayed pose can extend further than the live mesh.
         let (lo, hi) = self.drawing.rotated_bounds();
         let before = self.drawing.shift;
-        self.drawing.shift = confine(before + by, lo, hi, self.brain.limits);
+        self.drawing.shift = confine(drag.shift, lo, hi, self.brain.limits);
         self.drawing.shift - before
     }
     pub fn button(&mut self, r: &Rig, down: bool, t: f32) {
@@ -192,6 +207,9 @@ impl Pet {
         self.brain.relocate(by);
         self.pointer.relocate(by);
         self.drawing.relocate(by);
+        if let Some(drag) = &mut self.pending_drag {
+            drag.pivot += by;
+        }
         self.live.relocate(by);
         for capsule in &mut self.live_capsules {
             capsule.relocate(offset);
@@ -341,7 +359,8 @@ impl Pet {
         let comics = self.drawing.comics;
         let sprites = std::mem::take(&mut self.drawing.sprites);
         self.drawing = self.live.clone();
-        self.pending_drag = Vec2::ZERO;
+        self.published_turn = self.posed_turn;
+        self.pending_drag = None;
         self.drawing.comics = comics;
         self.drawing.sprites = sprites;
     }
