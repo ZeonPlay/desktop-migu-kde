@@ -4,10 +4,7 @@
 //! other surfaces.
 use super::{State, compositor::Output};
 use glam::Vec2;
-use wayland_client::{
-    Connection, Dispatch, QueueHandle,
-    protocol::{wl_pointer, wl_registry},
-};
+use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::ext::{
     image_capture_source::v1::client::{
         ext_image_capture_source_v1::ExtImageCaptureSourceV1,
@@ -21,177 +18,154 @@ use wayland_protocols::ext::{
 
 struct OutputSession {
     global: u32,
-    name: String,
     info: Output,
+    session: ExtImageCopyCaptureCursorSessionV1,
+    source: ExtImageCaptureSourceV1,
 }
 
-#[derive(Default)]
-pub(super) struct Tracking {
-    active: Option<u32>,
-    global: Option<Vec2>,
-}
-
-impl Tracking {
-    fn position(&mut self, output: u32, info: &Output, x: i32, y: i32) {
-        if let Some(global) = output_global(info, x, y) {
-            self.active = Some(output);
-            self.global = Some(global);
-        }
-    }
-
-    fn leave(&mut self, output: u32) {
-        if self.active == Some(output) {
-            self.active = None;
-            self.global = None;
-        }
-    }
-
-    fn global(&self) -> Option<Vec2> {
-        self.global
+impl Drop for OutputSession {
+    fn drop(&mut self) {
+        self.session.destroy();
+        self.source.destroy();
     }
 }
 
 /// Convert a cursor session position, in the output's display-oriented
 /// physical pixels, into global logical desktop coordinates.
 fn output_global(output: &Output, x: i32, y: i32) -> Option<Vec2> {
-    if !(output.scale > 0.) {
+    if output.scale <= 0. || !output.scale.is_finite() {
         return None;
     }
     Some(output.origin + Vec2::new(x as f32, y as f32) / output.scale as f32)
 }
 
-pub struct CursorCapture {
+pub(super) struct CursorCapture {
     outputs: Vec<OutputSession>,
-    tracking: Tracking,
-    _manager: ExtImageCopyCaptureManagerV1,
-    _source_manager: ExtOutputImageCaptureSourceManagerV1,
-    _sources: Vec<ExtImageCaptureSourceV1>,
-    _sessions: Vec<ExtImageCopyCaptureCursorSessionV1>,
+    // Keep the local sample. The output can move or change scale without
+    // the compositor sending another position event.
+    last: Option<(u32, i32, i32)>,
+}
+
+impl State {
+    pub(super) fn sync_capture(&mut self, qh: &QueueHandle<Self>, layout: &[Output]) {
+        // Registry and IPC updates can arrive in either order. Use relative
+        // input until every active output has a named Wayland binding.
+        if layout.is_empty() || layout.len() != self.outputs.len() {
+            self.capture = None;
+            return;
+        }
+        // Removal invalidates the sessions in the registry handler, even
+        // if a new output immediately takes the same name.
+        if let Some(capture) = &mut self.capture
+            && capture.update_layout(layout)
+        {
+            return;
+        }
+        self.capture = CursorCapture::connect(self, qh, layout);
+    }
 }
 
 impl CursorCapture {
-    pub(super) fn connect(
-        registry: &wl_registry::WlRegistry,
-        globals: &[(u32, String, u32)],
-        state: &State,
-        qh: &QueueHandle<State>,
-        layout: &[Output],
-    ) -> Option<Self> {
-        if layout.is_empty() {
-            return None;
+    fn update_layout(&mut self, layout: &[Output]) -> bool {
+        if self.outputs.len() != layout.len() {
+            return false;
         }
+        for entry in &mut self.outputs {
+            let Some(info) = layout.iter().find(|o| o.name == entry.info.name) else {
+                return false;
+            };
+            if entry.info != *info {
+                entry.info.clone_from(info);
+            }
+        }
+        true
+    }
+
+    fn connect(state: &State, qh: &QueueHandle<State>, layout: &[Output]) -> Option<Self> {
+        let registry = state.registry.as_ref()?;
+        let pointer = state.pointer.as_ref()?;
         let global = |interface: &str| {
-            globals
+            state
+                .globals
                 .iter()
                 .find(|(_, name, _)| name == interface)
-                .map(|(name, _, version)| (*name, *version))
+                .map(|t| t.0)
         };
-        let (capture_name, capture_version) = global("ext_image_copy_capture_manager_v1")?;
-        let (source_name, source_version) = global("ext_output_image_capture_source_manager_v1")?;
-        let pointer: &wl_pointer::WlPointer = state.pointer.as_ref()?;
-        let manager = registry.bind::<ExtImageCopyCaptureManagerV1, _, _>(
-            capture_name,
-            capture_version.min(1),
-            qh,
-            (),
-        );
-        let source_manager = registry.bind::<ExtOutputImageCaptureSourceManagerV1, _, _>(
-            source_name,
-            source_version.min(1),
-            qh,
-            (),
-        );
+        let capture_name = global("ext_image_copy_capture_manager_v1")?;
+        let source_name = global("ext_output_image_capture_source_manager_v1")?;
+        // Validate the entire layout before creating any protocol objects.
+        let bindings = layout
+            .iter()
+            .map(|info| {
+                let binding = state
+                    .outputs
+                    .iter()
+                    .find(|o| o.name.as_deref() == Some(info.name.as_str()))?;
+                Some((binding, info))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let manager = registry.bind::<ExtImageCopyCaptureManagerV1, _, _>(capture_name, 1, qh, ());
+        let source_manager =
+            registry.bind::<ExtOutputImageCaptureSourceManagerV1, _, _>(source_name, 1, qh, ());
         let mut outputs = Vec::new();
-        let mut sources = Vec::new();
-        let mut sessions = Vec::new();
-        for binding in &state.outputs {
-            let Some(name) = binding.name.as_deref() else {
-                continue;
-            };
-            let Some(info) = layout.iter().find(|output| output.name == name) else {
-                continue;
-            };
+        for (binding, info) in bindings {
             let source = source_manager.create_source(&binding.proxy, qh, ());
             let session =
                 manager.create_pointer_cursor_session(&source, pointer, qh, binding.global);
             outputs.push(OutputSession {
                 global: binding.global,
-                name: name.to_owned(),
                 info: info.clone(),
+                session,
+                source,
             });
-            sources.push(source);
-            sessions.push(session);
         }
-        if sessions.is_empty() {
-            return None;
-        }
+        source_manager.destroy();
+        manager.destroy();
         trace(&format!(
             "cursor capture active on {} output(s)",
-            sessions.len()
+            outputs.len()
         ));
         Some(Self {
             outputs,
-            tracking: Tracking::default(),
-            _manager: manager,
-            _source_manager: source_manager,
-            _sources: sources,
-            _sessions: sessions,
+            last: None,
         })
     }
 
-    pub(super) fn position(&mut self, output: u32, x: i32, y: i32) {
-        if let Some(session) = self.outputs.iter().find(|entry| entry.global == output) {
-            self.tracking.position(output, &session.info, x, y);
-        }
-    }
-
-    pub(super) fn leave(&mut self, output: u32) {
-        self.tracking.leave(output);
-    }
-
     pub(super) fn global(&self) -> Option<Vec2> {
-        self.tracking.global()
-    }
-
-    pub(super) fn update_outputs(&mut self, outputs: &[Output]) {
-        if outputs.is_empty() {
-            return;
-        }
-        for session in &mut self.outputs {
-            if let Some(info) = outputs.iter().find(|output| output.name == session.name) {
-                session.info = info.clone();
-            }
-        }
-        if let Some(active) = self.tracking.active
-            && let Some(session) = self.outputs.iter().find(|entry| entry.global == active)
-            && !outputs.iter().any(|output| output.name == session.name)
-        {
-            self.tracking = Tracking::default();
-        }
+        let (global, x, y) = self.last?;
+        let entry = self.outputs.iter().find(|s| s.global == global)?;
+        output_global(&entry.info, x, y)
     }
 }
 
 impl Dispatch<ExtImageCopyCaptureCursorSessionV1, u32> for State {
     fn event(
         state: &mut Self,
-        _: &ExtImageCopyCaptureCursorSessionV1,
+        session: &ExtImageCopyCaptureCursorSessionV1,
         event: ext_image_copy_capture_cursor_session_v1::Event,
         output: &u32,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let Some(capture) = &mut state.capture else {
+            return;
+        };
+        // A queued event from an earlier layout must not affect a new session.
+        if !capture
+            .outputs
+            .iter()
+            .any(|entry| &entry.session == session)
+        {
+            return;
+        }
         match event {
             ext_image_copy_capture_cursor_session_v1::Event::Position { x, y } => {
-                state.input.push_back(super::InputEvent::CapturePosition {
-                    output: *output,
-                    x,
-                    y,
-                });
+                capture.last = Some((*output, x, y));
             }
-            ext_image_copy_capture_cursor_session_v1::Event::Leave => {
-                state
-                    .input
-                    .push_back(super::InputEvent::CaptureLeave { output: *output });
+            ext_image_copy_capture_cursor_session_v1::Event::Leave
+                if capture.last.is_some_and(|(id, _, _)| id == *output) =>
+            {
+                capture.last = None;
             }
             _ => {}
         }
@@ -211,6 +185,9 @@ fn trace(message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ext_image_copy_capture_cursor_session_v1::Event as CursorEvent;
+    use std::os::unix::net::UnixStream;
+    use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
 
     fn output(name: &str, origin: Vec2, scale: f64) -> Output {
         Output {
@@ -249,34 +226,144 @@ mod tests {
         assert_eq!(output_global(&broken, 10, 10), None);
     }
 
-    #[test]
-    fn leaving_another_output_keeps_the_active_position() {
-        let a = output("DP-1", Vec2::ZERO, 1.);
-        let b = output("DP-2", Vec2::new(1280., 0.), 1.);
-        let mut tracking = Tracking::default();
-        tracking.position(1, &a, 100, 200);
-        tracking.position(2, &b, 40, 60);
-        assert_eq!(tracking.global(), Some(Vec2::new(1320., 60.)));
-        tracking.leave(1);
-        assert_eq!(tracking.global(), Some(Vec2::new(1320., 60.)));
-        tracking.leave(2);
-        assert_eq!(tracking.global(), None);
+    // Use real client proxies but drive registry and cursor events ourselves.
+    // No compositor, screen contents or input devices are required.
+    struct Display {
+        conn: Connection,
+        _server: UnixStream,
+        qh: QueueHandle<State>,
+        state: State,
+    }
+
+    impl Display {
+        fn new() -> Self {
+            let (client, server) = UnixStream::pair().unwrap();
+            let conn = Connection::from_socket(client).unwrap();
+            let qh = conn.new_event_queue::<State>().handle();
+            let registry = conn.display().get_registry(&qh, ());
+            let seat = registry.bind::<wl_seat::WlSeat, _, _>(1, 7, &qh, ());
+            let state = State {
+                pointer: Some(seat.get_pointer(&qh, ())),
+                registry: Some(registry),
+                globals: vec![
+                    (3, "ext_image_copy_capture_manager_v1".into(), 1),
+                    (4, "ext_output_image_capture_source_manager_v1".into(), 1),
+                ],
+                ..State::default()
+            };
+            Self {
+                conn,
+                _server: server,
+                qh,
+                state,
+            }
+        }
+
+        fn registry(&mut self, event: wl_registry::Event) {
+            let registry = self.state.registry.clone().unwrap();
+            State::event(&mut self.state, &registry, event, &(), &self.conn, &self.qh);
+        }
+
+        fn add(&mut self, id: u32, name: &str) {
+            self.registry(wl_registry::Event::Global {
+                name: id,
+                interface: "wl_output".into(),
+                version: 4,
+            });
+            let proxy = self.state.outputs.last().unwrap().proxy.clone();
+            State::event(
+                &mut self.state,
+                &proxy,
+                wl_output::Event::Name { name: name.into() },
+                &id,
+                &self.conn,
+                &self.qh,
+            );
+        }
+
+        fn sync(&mut self, layout: &[Output]) {
+            self.state.sync_capture(&self.qh, layout);
+        }
+
+        fn cursor(&mut self, id: u32, event: CursorEvent) {
+            let proxy = self
+                .state
+                .capture
+                .as_ref()
+                .unwrap()
+                .outputs
+                .iter()
+                .find(|o| o.global == id)
+                .unwrap()
+                .session
+                .clone();
+            State::event(&mut self.state, &proxy, event, &id, &self.conn, &self.qh);
+        }
+
+        fn global(&self) -> Option<Vec2> {
+            self.state.capture.as_ref()?.global()
+        }
     }
 
     #[test]
-    fn new_output_position_wins_over_an_older_leave_in_either_order() {
+    fn unsupported_protocol_and_partial_bindings_keep_relative_input() {
+        let mut display = Display::new();
+        let a = output("DP-1", Vec2::ZERO, 1.);
+        let b = output("DP-2", Vec2::new(1280., 0.), 1.);
+        display.add(2, "DP-1");
+        display.sync(&[a.clone(), b.clone()]);
+        assert!(display.state.capture.is_none());
+        display.sync(&[b]);
+        assert!(display.state.capture.is_none());
+        display.state.globals.clear();
+        display.sync(&[a]);
+        assert!(display.state.capture.is_none());
+    }
+
+    #[test]
+    fn stationary_cursor_follows_origin_and_scale_changes() {
+        let mut display = Display::new();
+        display.add(2, "DP-1");
+        display.sync(&[output("DP-1", Vec2::ZERO, 1.)]);
+        display.cursor(2, CursorEvent::Position { x: 140, y: 420 });
+        let origin = Vec2::new(1280., 0.);
+        display.sync(&[output("DP-1", origin, 1.)]);
+        assert_eq!(display.global(), Some(Vec2::new(1420., 420.)));
+        display.sync(&[output("DP-1", origin, 2.)]);
+        assert_eq!(display.global(), Some(Vec2::new(1350., 210.)));
+    }
+
+    #[test]
+    fn hotplug_rebinds_sessions_and_ignores_a_late_leave_from_another_output() {
+        let mut display = Display::new();
         let a = output("DP-1", Vec2::ZERO, 1.);
         let b = output("DP-2", Vec2::new(1280., 0.), 1.5);
-        let mut tracking = Tracking::default();
-        tracking.position(1, &a, 100, 200);
-        tracking.position(2, &b, 210, 300);
-        tracking.leave(1);
-        assert_eq!(tracking.global(), Some(Vec2::new(1420., 200.)));
+        display.add(2, "DP-1");
+        display.sync(std::slice::from_ref(&a));
+        display.cursor(2, CursorEvent::Position { x: 100, y: 200 });
+        assert_eq!(display.global(), Some(Vec2::new(100., 200.)));
 
-        tracking.leave(2);
-        tracking.position(1, &a, 100, 200);
-        assert_eq!(tracking.global(), Some(Vec2::new(100., 200.)));
-        tracking.leave(2);
-        assert_eq!(tracking.global(), Some(Vec2::new(100., 200.)));
+        display.add(5, "DP-2");
+        display.sync(std::slice::from_ref(&a));
+        assert!(display.state.capture.is_none());
+        let both = [a.clone(), b];
+        display.sync(&both);
+        display.cursor(2, CursorEvent::Position { x: 100, y: 200 });
+        display.cursor(5, CursorEvent::Position { x: 210, y: 300 });
+        display.cursor(2, CursorEvent::Leave);
+        assert_eq!(display.global(), Some(Vec2::new(1420., 200.)));
+
+        display.registry(wl_registry::Event::GlobalRemove { name: 5 });
+        assert_eq!(display.global(), None);
+        display.sync(std::slice::from_ref(&a));
+        display.sync(&both);
+        assert!(display.state.capture.is_none());
+        display.add(6, "DP-2");
+        display.sync(&both);
+        display.cursor(6, CursorEvent::Position { x: 60, y: 90 });
+        assert_eq!(display.global(), Some(Vec2::new(1320., 60.)));
+        display.cursor(6, CursorEvent::Leave);
+        display.cursor(2, CursorEvent::Position { x: 17, y: 100 });
+        assert_eq!(display.global(), Some(Vec2::new(17., 100.)));
     }
 }

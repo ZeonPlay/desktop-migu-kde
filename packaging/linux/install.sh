@@ -15,7 +15,7 @@ for arg in "$@"; do
       echo "Usage: ./install.sh [--autostart] [--input-access|--remove-input-access]"
       echo "Install Desktop Migu into ~/.local."
       echo "--autostart adds an XDG autostart entry."
-      echo "--input-access grants the active seat user logind uaccess read/write ACLs to non-keyboard pointer nodes. Migu opens them read-only. Needed only when the compositor has no cursor interface."
+      echo "--input-access grants the active seat user logind uaccess read/write ACLs to non-keyboard pointer nodes. Migu opens them read-only. Only needed for mouse-shake calls when Migu cannot track the cursor directly."
       echo "--remove-input-access removes Migu's udev rule and reloads udev rules."
       exit 0
       ;;
@@ -126,7 +126,7 @@ if [ "$autostart" = 1 ]; then
   echo "Enabled autostart in $config/autostart/net.mercen.migu.desktop"
 fi
 if [ "$input_access" = 0 ] && [ ! -f /etc/udev/rules.d/70-migu-mouse.rules ]; then
-  echo "For mouse-shake calls without a compositor cursor interface (older niri or other Wayland compositors), rerun with --input-access."
+  echo "If Migu cannot track the cursor directly on Wayland, rerun with --input-access for mouse-shake calls."
 fi
 if [ "$input_access" = 1 ] && [ -x "$bindir/migu" ]; then
   "$bindir/migu" --check-input || true

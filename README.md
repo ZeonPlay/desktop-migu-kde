@@ -90,10 +90,10 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
 
 #### Calling Migu on Wayland
 
-On Wayland, compositors that expose global cursor coordinates or `ext-image-copy-capture` cursor sessions let Migu follow the real pointer everywhere on the desktop. Newer niri builds report the cursor position for every output through a cursor session, so Migu tracks it without pointer permissions and without capturing screen contents. Older niri builds and other compositors without either interface fall back to relative mouse or touchpad movement; their estimated cursor position can drift. Clicks and pats only use the input Wayland delivers over Migu.
+On niri, Migu can read the real pointer position through `ext-image-copy-capture` cursor sessions when all active displays are available. This requires no input device permissions and captures no screen contents. Migu stays on the display where she appeared. When exact tracking is unavailable on Wayland, she uses relative mouse or touchpad movement to detect shakes. This estimate can drift. Clicks and pats still use only the input Wayland delivers over Migu.
 
 - Run `migu --check-input` to see which pointing devices are available for the relative-movement fallback. You can still interact directly with Migu without extra permissions.
-- The installer’s optional `--input-access` flag uses administrator privileges to install `/etc/udev/rules.d/70-migu-mouse.rules`. Install it only when Migu cannot get global cursor coordinates, such as on niri 26.04. The rule covers mice, pointing sticks and touchpads that aren’t classified as keyboards. The app also excludes composite devices with keyboard keys.
+- The installer’s optional `--input-access` flag uses administrator privileges to install `/etc/udev/rules.d/70-migu-mouse.rules`. Install it only when Migu cannot get global cursor coordinates. The rule covers mice, pointing sticks and touchpads that aren’t classified as keyboards. The app also excludes composite devices with keyboard keys.
 - **Device permissions matter.** systemd’s `uaccess` grants the active user read and write access to those devices. Migu opens them read-only, but other programs running under the same account can use those permissions too.
 - To remove the rule, quit Migu and run the installer with `--remove-input-access`. If access persists, reconnect the device or restart your system, then check again with `migu --check-input`.
 
@@ -113,7 +113,7 @@ Linux desktop features depend on your compositor.
 
 | Session | Desktop support |
 | --- | --- |
-| niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. On builds that expose `ext-image-copy-capture` cursor sessions, she reads exact cursor positions for every output without pointer permissions. Older builds need pointing device access and estimate the cursor position outside her window. |
+| niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. She uses cursor sessions when available. Otherwise, calling her over an empty desktop needs pointing device access. |
 | Hyprland | Full desktop support. Migu uses wlr-layer-shell and Hyprland IPC to track windows, global cursor coordinates and full-screen state. |
 | KDE Plasma 6 on Wayland | Full desktop support, including standing on panels. A KWin script reads window positions and global cursor coordinates while Migu is running. |
 | GNOME on Wayland | Runs on Xwayland beside a Shell extension that reads window positions and global cursor coordinates. The extension also calls Migu and sends her away. Without it, she opens in a window. |

@@ -99,24 +99,23 @@ pub enum Compositor {
 }
 
 impl Compositor {
-    pub fn detect() -> Self {
+    pub fn detect(bound: impl Fn(&str) -> bool) -> Self {
         // Pick the target output once at startup. After that, a stalled window
         // query must not delay either the next frame or a pointer update.
         if let Some((hyprland, output)) = Hyprland::connect() {
             let name = output.name.clone();
-            let outputs = vec![output.clone()];
             let pointer = hyprland.clone();
             if let Ok(windows) = Sampler::new(move || hyprland.snapshot(&name)) {
                 return Self::Socket {
                     output,
-                    outputs,
+                    outputs: Vec::new(),
                     windows,
                     cursor: Sampler::new(move || pointer.cursor()).ok(),
                 };
             }
         }
         if let Some(niri) = Niri::connect()
-            && let Some((output, outputs)) = niri.opening_output()
+            && let Some((output, outputs)) = niri.opening_output(bound)
         {
             let name = output.name.clone();
             if let Ok(windows) = Sampler::new(move || niri.snapshot(&name)) {
@@ -163,11 +162,11 @@ impl Compositor {
         }
     }
 
-    /// The logical layout of all outputs, when IPC reports it.
-    pub fn outputs(&self) -> Vec<Output> {
+    /// Only niri provides an output layout for cursor sessions.
+    pub fn capture_layout(&self) -> &[Output] {
         match self {
-            Self::Socket { outputs, .. } => outputs.clone(),
-            Self::Kwin(_) | Self::Other => Vec::new(),
+            Self::Socket { outputs, .. } => outputs,
+            Self::Kwin(_) | Self::Other => &[],
         }
     }
 
@@ -509,9 +508,9 @@ impl Niri {
         Some((outputs, workspaces, windows))
     }
 
-    fn opening_output(&self) -> Option<(Output, Vec<Output>)> {
+    fn opening_output(&self, bound: impl Fn(&str) -> bool) -> Option<(Output, Vec<Output>)> {
         let (outputs, workspaces, _) = self.read_state()?;
-        let output = parse_niri_output(&outputs, &workspaces)?;
+        let output = parse_niri_output(&outputs, &workspaces, bound)?;
         Some((output, outputs))
     }
 
@@ -552,7 +551,11 @@ fn parse_niri_outputs(value: &Value) -> Option<Vec<Output>> {
     Some(outputs)
 }
 
-fn parse_niri_output(outputs: &[Output], workspaces: &[Value]) -> Option<Output> {
+fn parse_niri_output(
+    outputs: &[Output],
+    workspaces: &[Value],
+    bound: impl Fn(&str) -> bool,
+) -> Option<Output> {
     let workspace = workspaces
         .iter()
         .find(|w| boolean(w, "is_focused") == Some(true))
@@ -562,8 +565,12 @@ fn parse_niri_output(outputs: &[Output], workspaces: &[Value]) -> Option<Output>
                 .find(|w| boolean(w, "is_active") == Some(true))
         });
     let name = workspace.and_then(|w| string(w, "output"));
-    name.and_then(|name| outputs.iter().find(|o| o.name == name).cloned())
-        .or_else(|| outputs.first().cloned())
+    // IPC can see a new focused output before wl_registry does. Use the
+    // same display for the layer and for subsequent IPC geometry queries.
+    name.and_then(|name| outputs.iter().find(|o| o.name == name && bound(name)))
+        .or_else(|| outputs.iter().find(|o| bound(&o.name)))
+        .or_else(|| outputs.first())
+        .cloned()
 }
 
 fn parse_niri_snapshot(
@@ -754,6 +761,24 @@ mod tests {
         }]);
         let snapshot = parse_hyprland_snapshot(&fullscreen, &clients, "DP-2").unwrap();
         assert!(snapshot.windows[0].fullscreen);
+    }
+
+    #[test]
+    fn niri_opens_on_a_bound_display_while_the_focused_output_is_connecting() {
+        let outputs = parse_niri_outputs(&serde_json::json!({
+            "DP-1": {"name":"DP-1", "logical":{"x":0, "y":0, "width":1280, "height":720}},
+            "DP-2": {"name":"DP-2", "logical":{"x":1280, "y":0, "width":1280, "height":720}}
+        }))
+        .unwrap();
+        let workspaces = [serde_json::json!({"output":"DP-1","is_focused":true})];
+        let chosen = parse_niri_output(&outputs, &workspaces, |name| name == "DP-2").unwrap();
+        assert_eq!(chosen.name, "DP-2");
+        assert_eq!(
+            parse_niri_output(&outputs, &workspaces, |_| true)
+                .unwrap()
+                .name,
+            "DP-1"
+        );
     }
 
     #[test]

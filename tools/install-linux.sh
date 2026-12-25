@@ -18,7 +18,7 @@ for arg in "$@"; do
       echo "Builds the release binary and installs it under ~/.local."
       echo "--autostart adds an XDG autostart entry."
       echo "--skip-build reuses an existing target/release/migu."
-      echo "--input-access grants the active seat user logind uaccess read/write ACLs to non-keyboard pointer nodes. Migu opens them read-only. Needed only when the compositor has no cursor interface."
+      echo "--input-access grants the active seat user logind uaccess read/write ACLs to non-keyboard pointer nodes. Migu opens them read-only. Only needed for mouse-shake calls when Migu cannot track the cursor directly."
       echo "--remove-input-access removes Migu's udev rule and reloads udev rules."
       exit 0
       ;;
