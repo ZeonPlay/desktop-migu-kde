@@ -343,6 +343,9 @@ impl Stage {
                 first.rig.clone(),
             )
         } else {
+            #[cfg(windows)]
+            let adapter = desktop::display_adapter(&instance, &surface, desktop.as_ref()).await?;
+            #[cfg(not(windows))]
             let adapter = render::adapter(&instance, Some(&surface)).await?;
             #[cfg(target_os = "linux")]
             let adapter = if transparent && !home.is_layer() {

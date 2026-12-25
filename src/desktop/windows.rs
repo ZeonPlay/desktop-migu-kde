@@ -430,3 +430,45 @@ pub(super) fn instance() -> wgpu::Instance {
         wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
     wgpu::Instance::new(&descriptor)
 }
+
+/// The transparent swapchain can present on a GPU with no attached display.
+/// On hybrid PCs that sends every frame across adapters. Prefer the GPU wired
+/// to the starting monitor, including a laptop's integrated panel.
+pub async fn display_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    desktop: Option<&super::Desktop>,
+) -> anyhow::Result<wgpu::Adapter> {
+    let local = desktop.and_then(|desktop| {
+        let monitor = desktop.screens.first()?.0.hmonitor();
+        instance
+            .enumerate_adapters(wgpu::Backends::DX12)
+            .into_iter()
+            .filter(|adapter| adapter.is_surface_supported(surface))
+            .find(|adapter| {
+                // SAFETY: only read output descriptors while the HAL guard
+                // owns a reference to the adapter. No native handles escape.
+                let Some(dx12) = (unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }) else {
+                    return false;
+                };
+                let outputs = (0..)
+                    .map_while(|i| unsafe { dx12.raw_adapter().EnumOutputs(i).ok() })
+                    .filter_map(|output| unsafe { output.GetDesc().ok() })
+                    .map(|desc| (desc.Monitor.0 as isize, desc.AttachedToDesktop.as_bool()));
+                super::drives_display(monitor, outputs)
+            })
+    });
+    let matched = local.is_some();
+    let adapter = match local {
+        Some(adapter) => adapter,
+        None => crate::render::adapter(instance, Some(surface)).await?,
+    };
+    if std::env::var_os("MIGU_TRACE").is_some() {
+        let info = adapter.get_info();
+        eprintln!(
+            "[migu] {} ({:?}, {:?}), display match: {matched}",
+            info.name, info.backend, info.device_type
+        );
+    }
+    Ok(adapter)
+}

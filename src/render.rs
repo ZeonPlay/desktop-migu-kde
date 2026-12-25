@@ -177,7 +177,12 @@ pub async fn adapter(
     instance
         .request_adapter(&RequestAdapterOptions {
             compatible_surface: surface,
-            power_preference: PowerPreference::LowPower,
+            // Retain Windows' adapter order if the display owner is unknown.
+            power_preference: if cfg!(windows) && surface.is_some() {
+                PowerPreference::None
+            } else {
+                PowerPreference::LowPower
+            },
             ..Default::default()
         })
         .await

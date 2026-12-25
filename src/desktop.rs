@@ -239,7 +239,13 @@ pub use linux::{launch_count, shell, start_over, x11_adapter, x11_opaque_alpha};
 #[cfg(target_os = "macos")]
 pub use macos::join_all_spaces;
 #[cfg(windows)]
-pub use windows::{brand, give_way, identify};
+pub use windows::{brand, display_adapter, give_way, identify};
+
+/// DXGI can enumerate GPUs with no outputs and outputs detached from the desktop.
+#[cfg(any(windows, test))]
+fn drives_display(monitor: isize, mut outputs: impl Iterator<Item = (isize, bool)>) -> bool {
+    monitor != 0 && outputs.any(|(id, attached)| attached && id == monitor)
+}
 
 pub fn instance(_desktop: bool) -> wgpu::Instance {
     #[cfg(windows)]
@@ -713,6 +719,23 @@ mod tests {
             #[cfg(target_os = "macos")]
             top: 0.,
         }
+    }
+
+    #[test]
+    fn only_an_attached_output_on_the_starting_display_matches() {
+        // A desktop with a headless iGPU, or a laptop with the panel on its iGPU.
+        let adapters: &[&[(isize, bool)]] =
+            &[&[], &[(7, false), (1, true), (2, true)], &[(7, true)]];
+        let select = |monitor| {
+            adapters
+                .iter()
+                .position(|outputs| drives_display(monitor, outputs.iter().copied()))
+        };
+        assert_eq!(select(1), Some(1));
+        assert_eq!(select(2), Some(1));
+        assert_eq!(select(7), Some(2));
+        assert_eq!(select(3), None);
+        assert!(!drives_display(0, [(0, true)].into_iter()));
     }
 
     #[test]
