@@ -399,6 +399,7 @@ fn parse_snapshot(value: &Value, output_name: &str) -> Option<Snapshot> {
     }
     Some(Snapshot {
         output: Some(output),
+        outputs: Vec::new(),
         windows,
         own,
         cursor: None,

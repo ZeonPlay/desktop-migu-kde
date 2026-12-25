@@ -85,6 +85,17 @@ impl Drawing {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
+    // Publish geometry without replacing the display's sprite list or
+    // allocating a new vertex buffer for each animation tick.
+    pub fn copy_pose(&mut self, pose: &Self) {
+        self.points.clone_from(&pose.points);
+        *self = Self {
+            points: std::mem::take(&mut self.points),
+            sprites: std::mem::take(&mut self.sprites),
+            comics: self.comics,
+            ..*pose
+        };
+    }
     pub fn finish_pose(&mut self, lo: Vec2, hi: Vec2) {
         self.revision = Self::next_revision();
         self.bounds = (lo, hi);
@@ -166,7 +177,12 @@ pub async fn adapter(
     instance
         .request_adapter(&RequestAdapterOptions {
             compatible_surface: surface,
-            power_preference: PowerPreference::LowPower,
+            // Retain Windows' adapter order if the display owner is unknown.
+            power_preference: if cfg!(windows) && surface.is_some() {
+                PowerPreference::None
+            } else {
+                PowerPreference::LowPower
+            },
             ..Default::default()
         })
         .await
@@ -292,7 +308,8 @@ impl Renderer {
             &vec![0; rig.skin.len() * 12],
         );
         let attributes = buf(BufferUsages::VERTEX, bytemuck::cast_slice(&rig.fabric));
-        let indices = buf(BufferUsages::INDEX, bytemuck::cast_slice(&rig.indices));
+        let visible = rig.visible_indices();
+        let indices = buf(BufferUsages::INDEX, bytemuck::cast_slice(visible));
         // Share the ink function and frame uniform, including the optional
         // boiling phase, between the figure and the comic marks.
         let shader = d.create_shader_module(ShaderModuleDescriptor {
@@ -459,7 +476,7 @@ impl Renderer {
                 VertexBufferLayout {
                     array_stride: size_of::<Fabric>() as u64,
                     step_mode: VertexStepMode::Vertex,
-                    attributes: &vertex_attr_array![1=>Float32x2,2=>Float32x3,3=>Uint32,4=>Uint32,5=>Float32x2],
+                    attributes: &vertex_attr_array![1=>Float32x2,2=>Float32x3,3=>Uint32,4=>Uint32,5=>Float32x2,6=>Uint32x2],
                 },
             ],
             &[TextureFormat::Rgba8Unorm, TextureFormat::Rg16Float],
@@ -544,7 +561,7 @@ impl Renderer {
             positions,
             attributes,
             indices,
-            count: rig.indices.len() as u32,
+            count: visible.len() as u32,
         }
     }
     pub fn paint(

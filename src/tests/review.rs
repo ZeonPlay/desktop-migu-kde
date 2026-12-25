@@ -136,10 +136,19 @@ fn record_pointer_play(
 #[test]
 #[ignore]
 fn export_review() -> Result<()> {
+    export_poses(rig())
+}
+
+#[test]
+#[ignore]
+fn export_santa() -> Result<()> {
+    export_poses(&Rig::for_christmas(true)?)
+}
+
+fn export_poses(r: &Rig) -> Result<()> {
     let root = PathBuf::from(std::env::var("MIGU_OUT")?);
     std::fs::create_dir_all(&root)?;
-    let r = rig();
-    let mut p = pet();
+    let mut p = Pet::new(r, 987654321, View::new(1024, 704, 1.).limits());
     let mut cam = capture::Camera::new(r, 512, 512, 2.23)?;
     for (a, name, angle, t) in [
         (Stand, "standing", 0.04, 0.68),
@@ -158,8 +167,10 @@ fn export_review() -> Result<()> {
         }
         p.brain.manual = true;
         p.brain.view_angle = Some(angle);
-        steps(&mut p, (t * brain::FPS) as usize);
-        cam.view.scale = 251.;
+        for _ in 0..(t * brain::FPS) as usize {
+            p.step(r);
+        }
+        cam.view.scale = if r.santa { 225. } else { 251. };
         let mid = (p.drawing.bounds().0 + p.drawing.bounds().1) * 0.5;
         cam.view.origin = Vec2::new(256. - mid.x * cam.view.scale, 256. + mid.y * cam.view.scale);
         capture::save(
@@ -974,32 +985,27 @@ fn spin_profile() {
             let dest = center + Vec2::from_angle(std::f32::consts::TAU * 2.15 * t) * 0.46;
             let begin = std::time::Instant::now();
             let frame = p.frame;
-            let shown = p.drawing.screen_point(p.drawing.points[0].truncate());
             p.moved(r, dest, t + 1.21);
             p.advance(r, 1. / 120., t + 1.21);
+            p.stick();
             let ms = begin.elapsed().as_secs_f32() * 1e3;
             times.push(ms);
             if p.frame != frame {
                 full.push(ms);
                 assert_eq!(i % physics::SUBSTEPS, 0);
-            } else {
-                assert_eq!(
-                    shown,
-                    p.drawing.screen_point(p.drawing.points[0].truncate())
-                );
             }
-            let pt = |part: usize| {
-                p.drawing.screen_point(
-                    p.physics_drawing().points[r.parts[part].vertices.start].truncate(),
-                )
-            };
+            // Measure exactly what the renderer presents, including the
+            // rigid transform between two published meshes.
+            let d = &p.drawing;
+            let pt =
+                |part: usize| d.screen_point(d.points[r.parts[part].vertices.start].truncate());
             let dir = (pt(rig::CAP) - (pt(16) + pt(17)) * 0.5).to_angle();
             // Residual head motion after accounting for the change of
             // heading and the travel of the pin, in model metres.
-            let pin = p.brain.hold.map_or(dest, |hit| {
-                p.drawing
-                    .screen_point(hit.position(r, &p.physics_drawing().points).truncate())
-            });
+            let pin = d.screen_point(p.brain.hold.map_or_else(
+                || d.pin.expect("hanging grip"),
+                |hit| hit.position(r, &d.points).truncate(),
+            ));
             let offset = Vec2::from_angle(-dir).rotate(pt(rig::CAP) - pin);
             if let Some(last) = last_pin
                 && i > 40

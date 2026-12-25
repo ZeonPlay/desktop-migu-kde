@@ -174,6 +174,12 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     })
 }
 
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    // winit panics when asked for the name of a disconnected monitor.
+    work_area(monitor)?;
+    monitor.name()
+}
+
 pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     let mut point = Point { x: 0, y: 0 };
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(Vec2::new(
@@ -370,20 +376,43 @@ pub fn brand(window: &Window) {
     let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
         return;
     };
-    // The class keeps the icon as long as the process lives.
-    unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        let icon = LoadImageW(
-            module,
-            std::ptr::without_provenance(1),
-            IMAGE_ICON,
-            64,
-            64,
-            0,
-        );
-        if !icon.is_null() {
-            SetClassLongPtrW(handle.hwnd.get() as Hwnd, GCLP_HICON, icon as isize);
-        }
+    let icon = class_icon();
+    if icon != 0 {
+        // SAFETY: the winit window is alive and the class icon lasts for the process.
+        unsafe { SetClassLongPtrW(handle.hwnd.get() as Hwnd, GCLP_HICON, icon) };
+    }
+}
+
+fn class_icon() -> isize {
+    // Every pet shares the same window class. Loading a private icon per
+    // window would leave the previous class icon without an owner.
+    static ICON: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
+    let mut icon = ICON.lock().unwrap();
+    if *icon == 0 {
+        // Retry on the next window if loading failed. Resource 1 is the
+        // embedded application icon, also used by the per-window icon.
+        *icon = unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            LoadImageW(
+                module,
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                64,
+                64,
+                0,
+            ) as isize
+        };
+    }
+    *icon
+}
+
+#[cfg(test)]
+#[test]
+fn additional_windows_reuse_the_class_icon() {
+    let first = class_icon();
+    assert_ne!(first, 0);
+    for _ in 0..64 {
+        assert_eq!(class_icon(), first);
     }
 }
 
@@ -400,4 +429,46 @@ pub(super) fn instance() -> wgpu::Instance {
     descriptor.backend_options.dx12.presentation_system =
         wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
     wgpu::Instance::new(&descriptor)
+}
+
+/// The transparent swapchain can present on a GPU with no attached display.
+/// On hybrid PCs that sends every frame across adapters. Prefer the GPU wired
+/// to the starting monitor, including a laptop's integrated panel.
+pub async fn display_adapter(
+    instance: &wgpu::Instance,
+    surface: &wgpu::Surface<'_>,
+    desktop: Option<&super::Desktop>,
+) -> anyhow::Result<wgpu::Adapter> {
+    let local = desktop.and_then(|desktop| {
+        let monitor = desktop.screens.first()?.0.hmonitor();
+        instance
+            .enumerate_adapters(wgpu::Backends::DX12)
+            .into_iter()
+            .filter(|adapter| adapter.is_surface_supported(surface))
+            .find(|adapter| {
+                // SAFETY: only read output descriptors while the HAL guard
+                // owns a reference to the adapter. No native handles escape.
+                let Some(dx12) = (unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }) else {
+                    return false;
+                };
+                let outputs = (0..)
+                    .map_while(|i| unsafe { dx12.raw_adapter().EnumOutputs(i).ok() })
+                    .filter_map(|output| unsafe { output.GetDesc().ok() })
+                    .map(|desc| (desc.Monitor.0 as isize, desc.AttachedToDesktop.as_bool()));
+                super::drives_display(monitor, outputs)
+            })
+    });
+    let matched = local.is_some();
+    let adapter = match local {
+        Some(adapter) => adapter,
+        None => crate::render::adapter(instance, Some(surface)).await?,
+    };
+    if std::env::var_os("MIGU_TRACE").is_some() {
+        let info = adapter.get_info();
+        eprintln!(
+            "[migu] {} ({:?}, {:?}), display match: {matched}",
+            info.name, info.backend, info.device_type
+        );
+    }
+    Ok(adapter)
 }

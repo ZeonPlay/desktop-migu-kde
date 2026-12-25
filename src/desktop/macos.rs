@@ -7,14 +7,18 @@
 use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSScreen, NSView,
+    NSWindowCollectionBehavior as Behavior,
+};
 use objc2_foundation::MainThreadMarker;
 use std::ffi::c_void;
 use winit::{
     dpi::{LogicalPosition, LogicalSize},
     monitor::MonitorHandle,
     platform::macos::{MonitorHandleExtMacOS, WindowAttributesExtMacOS},
-    window::WindowAttributes,
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    window::{Window, WindowAttributes},
 };
 
 pub(super) struct State;
@@ -71,6 +75,9 @@ struct CGRect {
     size: CGSize,
 }
 
+#[repr(C)]
+struct CFUUIDBytes([u8; 16]);
+
 const ON_SCREEN: u32 = 1;
 const EXCLUDE_DESKTOP: u32 = 1 << 4;
 const SINT64: i32 = 4;
@@ -95,6 +102,12 @@ unsafe extern "C" {
     fn CFDictionaryGetValue(dictionary: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
     fn CFNumberGetValue(number: CFTypeRef, number_type: i32, value: *mut c_void) -> bool;
     fn CFRelease(object: CFTypeRef);
+    fn CFUUIDGetUUIDBytes(uuid: CFTypeRef) -> CFUUIDBytes;
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGDisplayCreateUUIDFromDisplayID(display: u32) -> CFTypeRef;
 }
 
 unsafe fn integer(dict: CFTypeRef, key: CFTypeRef) -> Option<i64> {
@@ -265,6 +278,21 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     Some(work_area_for_screen(&screen, main_top))
 }
 
+/// The same after a restart, unlike the name or number of a display.
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    // SAFETY: a null result means the display is gone. Otherwise this owns
+    // the UUID until the release, after its bytes were copied.
+    unsafe {
+        let uuid = CGDisplayCreateUUIDFromDisplayID(monitor.native_id());
+        if uuid.is_null() {
+            return None;
+        }
+        let bytes = CFUUIDGetUUIDBytes(uuid);
+        CFRelease(uuid);
+        Some(format!("{:032x}", u128::from_be_bytes(bytes.0)))
+    }
+}
+
 pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
     // SAFETY: called by the AppKit event loop on the main thread. Only the
     // current location is read, including while the window ignores clicks.
@@ -285,6 +313,29 @@ pub(super) fn attributes(attrs: WindowAttributes) -> WindowAttributes {
     attrs.with_has_shadow(false).with_accepts_first_mouse(true)
 }
 
+fn overlay_behavior(current: Behavior) -> Behavior {
+    // These Space policies are mutually exclusive. Keep the existing
+    // Mission Control and full-screen behavior.
+    current.difference(Behavior::MoveToActiveSpace) | Behavior::CanJoinAllSpaces
+}
+
+/// Only desktop overlays follow Space switches. The tutorial stays put.
+pub fn join_all_spaces(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: winit supplies an NSView on the AppKit main thread. The
+    // borrowed handle keeps it alive while we obtain its retained window.
+    let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+    if let Some(window) = view.window() {
+        // SAFETY: the window is retained and we are still on the main thread.
+        unsafe { window.setCollectionBehavior(overlay_behavior(window.collectionBehavior())) };
+    }
+}
+
 pub(super) fn leave_dock() {
     if let Some(mtm) = MainThreadMarker::new() {
         NSApplication::sharedApplication(mtm)
@@ -295,6 +346,18 @@ pub(super) fn leave_dock() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlays_join_spaces_without_opting_into_full_screen() {
+        assert_eq!(
+            overlay_behavior(Behavior::Default),
+            Behavior::CanJoinAllSpaces
+        );
+        let flags = Behavior::Transient | Behavior::IgnoresCycle | Behavior::FullScreenNone;
+        let overlay = overlay_behavior(flags | Behavior::MoveToActiveSpace);
+        assert_eq!(overlay, flags | Behavior::CanJoinAllSpaces);
+        assert_eq!(overlay_behavior(overlay), overlay);
+    }
 
     #[test]
     #[ignore = "requires a logged-in macOS desktop"]

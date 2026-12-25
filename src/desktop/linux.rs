@@ -1,6 +1,4 @@
-//! Linux desktop backends: X11 window ledges and the Wayland layer-shell
-//! overlay. The two are kept separate because Wayland does not let clients
-//! enumerate arbitrary application windows or position an ordinary window.
+//! Linux desktop backends. A GNOME Shell extension answers on Xwayland.
 use super::wayland;
 use super::{Event, WindowRect, WorkArea};
 use glam::Vec2;
@@ -15,6 +13,8 @@ use winit::{
     monitor::MonitorHandle,
     window::{Window, WindowAttributes},
 };
+
+pub mod shell;
 
 type Xid = c_ulong;
 type Atom = c_ulong;
@@ -117,8 +117,11 @@ thread_local! {
 impl Connection {
     fn open() -> Option<Self> {
         // Xwayland also exports DISPLAY. A native Wayland session must remain
-        // windowed because Xwayland cannot describe its native application tree.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("DISPLAY").is_none() {
+        // windowed because Xwayland cannot describe its native application tree,
+        // unless the Shell extension does.
+        if std::env::var_os("DISPLAY").is_none()
+            || (std::env::var_os("WAYLAND_DISPLAY").is_some() && shell::get().is_none())
+        {
             return None;
         }
         let display = unsafe { XOpenDisplay(ptr::null()) };
@@ -290,12 +293,27 @@ pub fn x11_adapter(
         })
 }
 
-// wgpu's GL backend only advertises Opaque, but Mesa EGL preserves the
-// alpha channel on an ARGB X11 visual. Never accept a 24-bit window here.
-pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::CompositeAlphaMode> {
+// Some drivers advertise only Opaque, yet still hand the alpha channel of an
+// ARGB X11 visual to the compositor: Mesa EGL, because wgpu's GL backend never
+// lists anything else, and NVIDIA's proprietary Vulkan driver.
+fn keeps_x11_alpha(info: &wgpu::AdapterInfo) -> bool {
+    const NVIDIA: u32 = 0x10de;
+    match info.backend {
+        wgpu::Backend::Gl => info.driver_info.contains("Mesa "),
+        // Mesa NVK reports the same PCI vendor. Only opt in the Vulkan
+        // driver that has been verified to preserve the X11 alpha channel.
+        wgpu::Backend::Vulkan => info.vendor == NVIDIA && info.driver == "NVIDIA",
+        _ => false,
+    }
+}
+
+// Never accept a 24-bit window here.
+pub fn x11_opaque_alpha(
+    window: &Window,
+    adapter: &wgpu::Adapter,
+) -> Option<wgpu::CompositeAlphaMode> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let info = adapter.get_info();
-    if info.backend != wgpu::Backend::Gl || !info.driver_info.contains("Mesa ") {
+    if !keeps_x11_alpha(&adapter.get_info()) {
         return None;
     }
     let RawWindowHandle::Xlib(handle) = window.window_handle().ok()?.as_raw() else {
@@ -307,6 +325,10 @@ pub fn x11_gl_alpha(window: &Window, adapter: &wgpu::Adapter) -> Option<wgpu::Co
 
 fn x11_available() -> bool {
     with_connection(|connection| {
+        // A Wayland compositor always blends.
+        if shell::get().is_some() {
+            return true;
+        }
         let atom = connection.atom(&format!("_NET_WM_CM_S{}", connection.screen()));
         atom != 0 && unsafe { XGetSelectionOwner(connection.0, atom) } != 0
     })
@@ -330,8 +352,24 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
                 .first()
                 .copied()
                 .unwrap_or(0) as usize;
+            // The standard property has one area for all displays together. GNOME
+            // also lists one for each of them.
+            let each = connection.cardinals(
+                connection.root(),
+                connection.atom(&format!("_GTK_WORKAREAS_D{current}")),
+            );
+            let inside = |v: &&[c_ulong; 4]| {
+                let (x, y) = (
+                    v[0] as i32 - monitor_origin.x,
+                    v[1] as i32 - monitor_origin.y,
+                );
+                (0..monitor_size.width as i32).contains(&x)
+                    && (0..monitor_size.height as i32).contains(&y)
+            };
             let work = connection.cardinals(connection.root(), connection.atom("_NET_WORKAREA"));
-            let Some(values) = work.get(current * 4..current * 4 + 4) else {
+            let Some(values) = (each.as_chunks().0.iter().find(inside))
+                .or_else(|| work.as_chunks().0.get(current))
+            else {
                 return fallback;
             };
             let left = monitor_origin.x.max(values[0] as i32);
@@ -357,6 +395,10 @@ fn x11_work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
 
 // The pointer in root coordinates, with the buttons held down.
 fn pointer() -> Option<(c_int, c_int, c_uint)> {
+    // Xwayland loses sight of the pointer over native windows.
+    if let Some(shell) = shell::get() {
+        return shell.pointer();
+    }
     with_connection(|connection| {
         let (mut root, mut child, mut root_x, mut root_y, mut win_x, mut win_y, mut mask) =
             (0, 0, 0, 0, 0, 0, 0);
@@ -392,12 +434,20 @@ fn x11_button() -> bool {
 }
 
 fn x11_attributes(attributes: WindowAttributes) -> WindowAttributes {
+    use winit::platform::x11::{WindowAttributesExtX11, WindowType};
+    if shell::get().is_some() {
+        // Keeps her out of the overview and the window switcher.
+        return attributes.with_x11_window_type(vec![WindowType::Utility]);
+    }
     attributes
 }
 
 /// Return mapped EWMH clients from front to back. Panels and dialogs remain in
 /// the list to mask hidden ledges, while only normal application windows host one.
 fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
+    if let Some(shell) = shell::get() {
+        return Some(on_area(area, shell.windows()?));
+    }
     with_connection(|connection| {
         let clients = connection.cardinals(
             connection.root(),
@@ -453,6 +503,25 @@ fn x11_windows(area: &WorkArea) -> Option<Vec<WindowRect>> {
         }
         out
     })
+}
+
+/// Windows reported by the Shell, in the pixels of the work area.
+fn on_area(area: &WorkArea, frames: Vec<shell::Frame>) -> Vec<WindowRect> {
+    frames
+        .into_iter()
+        .map(|(id, x, y, width, height, fullscreen, platform)| {
+            let (x, y) = (x - area.origin.x, y - area.origin.y);
+            WindowRect {
+                id,
+                left: x as f32,
+                top: y as f32,
+                right: (x + width) as f32,
+                bottom: (y + height) as f32,
+                fullscreen,
+                platform,
+            }
+        })
+        .collect()
 }
 
 /// The active Linux desktop backend.
@@ -517,6 +586,10 @@ fn open_layer() -> anyhow::Result<wayland::Layer> {
 }
 
 pub(super) fn start() -> Option<State> {
+    // GNOME has no layer shell. She runs on Xwayland beside its extension.
+    if shell::get().is_some() {
+        return x11_available().then_some(State::X11);
+    }
     if std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var_os("WAYLAND_SOCKET").is_some()
     {
         let layer = match open_layer() {
@@ -533,6 +606,10 @@ pub(super) fn start() -> Option<State> {
 
 pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
     x11_work_area(monitor)
+}
+
+pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
+    monitor.name()
 }
 
 pub(super) fn cursor(state: &State, area: &WorkArea) -> Option<Vec2> {
@@ -637,6 +714,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shell_windows_move_to_the_work_area_and_keep_their_order() {
+        let area = WorkArea {
+            origin: PhysicalPosition::new(0, 32),
+            size: PhysicalSize::new(1920, 1048),
+            scale: 1.,
+            screen_origin: PhysicalPosition::new(0, 0),
+            screen_size: PhysicalSize::new(1920, 1080),
+        };
+        let rects = on_area(
+            &area,
+            vec![
+                (7, 100, 232, 800, 600, false, true),
+                (8, 1920, 32, 800, 600, false, true),
+                (9, 0, 0, 1920, 1080, true, true),
+            ],
+        );
+        assert_eq!(rects.iter().map(|r| r.id).collect::<Vec<_>>(), [7, 8, 9]);
+        let r = rects[0];
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100., 200., 900., 800.));
+        assert!(rects[2].fullscreen && rects[2].top == -32.);
+    }
+
+    #[test]
     fn only_old_lavapipe_needs_the_x11_workaround() {
         let mut info = wgpu::AdapterInfo {
             name: "llvmpipe (LLVM 15.0.7, 256 bits)".into(),
@@ -663,5 +763,31 @@ mod tests {
         info.device_type = wgpu::DeviceType::IntegratedGpu;
         info.driver = "Intel open-source Mesa driver".into();
         assert!(!needs_x11_gl(&info));
+    }
+
+    #[test]
+    fn nvidia_and_mesa_gl_keep_alpha_behind_an_opaque_surface() {
+        let mut info = wgpu::AdapterInfo {
+            name: "NVIDIA GeForce RTX 5090".into(),
+            vendor: 0x10de,
+            device: 0x2b85,
+            device_type: wgpu::DeviceType::DiscreteGpu,
+            driver: "NVIDIA".into(),
+            driver_info: "580.196.07".into(),
+            backend: wgpu::Backend::Vulkan,
+        };
+        assert!(keeps_x11_alpha(&info));
+        for driver in ["NVK", "Mesa NVK", ""] {
+            info.driver = driver.into();
+            assert!(!keeps_x11_alpha(&info));
+        }
+        info.driver = "NVIDIA".into();
+        info.backend = wgpu::Backend::Gl;
+        assert!(!keeps_x11_alpha(&info));
+        info.driver_info = "4.5 (Core Profile) Mesa 23.2.1".into();
+        assert!(keeps_x11_alpha(&info));
+        info.backend = wgpu::Backend::Vulkan;
+        info.vendor = 0x8086;
+        assert!(!keeps_x11_alpha(&info));
     }
 }

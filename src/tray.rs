@@ -11,11 +11,15 @@ pub enum Command {
     Add,
     Remove,
     ToggleSound,
+    ToggleSanta,
     SetSize(u16),
     ToggleStartup,
     Update,
     /// Lets a background update task refresh the native menu on the UI loop.
     UpdateReady,
+    /// The Shell extension has come while she is in a window.
+    #[cfg(target_os = "linux")]
+    ToDesktop,
     Quit,
 }
 
@@ -58,7 +62,7 @@ fn update_item(language: Language, status: Status) -> (String, bool) {
     }
 }
 
-const WEBSITE: &str = "https://migu.mercen.net";
+pub const WEBSITE: &str = "https://migu.mercen.net";
 
 pub(crate) fn open_url(url: &'static str) {
     use std::process::Command;
@@ -146,9 +150,11 @@ mod native {
         _icon: TrayIcon,
         language: Language,
         menu: Menu,
+        preferences: Submenu,
         remove: MenuItem,
         update: MenuItem,
         sound: CheckMenuItem,
+        santa: CheckMenuItem,
         sizes: Vec<(u16, CheckMenuItem)>,
         startup: CheckMenuItem,
     }
@@ -162,6 +168,7 @@ mod native {
         ) -> Result<Self> {
             let text = language.strings();
             let sound = CheckMenuItem::new(text.sound, true, settings.sound, None);
+            let santa = CheckMenuItem::new(text.santa, true, true, None);
             let startup = CheckMenuItem::new(text.start_on_login, true, start_on_login, None);
             let size = Submenu::new(text.size, true);
             let mut sizes = Vec::new();
@@ -195,6 +202,7 @@ mod native {
             let remove_id = remove.id().clone();
             let update_id = update.id().clone();
             let login = startup.id().clone();
+            let santa_toggle = santa.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -204,6 +212,8 @@ mod native {
                     Command::Update
                 } else if event.id == toggle {
                     Command::ToggleSound
+                } else if event.id == santa_toggle {
+                    Command::ToggleSanta
                 } else if event.id == login {
                     Command::ToggleStartup
                 } else if let Some((_, percent)) = size_ids.iter().find(|(id, _)| id == &event.id) {
@@ -217,6 +227,9 @@ mod native {
                 };
                 let _ = proxy.send_event(command);
             })));
+            // Menu commands have a separate handler. Leaving raw icon events
+            // unhandled queues every mouse movement for the life of the app.
+            tray_icon::TrayIconEvent::set_event_handler(Some(|_| {}));
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu.clone()))
                 .with_tooltip(PRODUCT);
@@ -233,9 +246,11 @@ mod native {
                 _icon: icon,
                 language,
                 menu,
+                preferences,
                 remove,
                 update,
                 sound,
+                santa,
                 sizes,
                 startup,
             })
@@ -247,6 +262,7 @@ mod native {
             start_on_login: bool,
             multiple: bool,
             status: Status,
+            santa: Option<bool>,
         ) {
             let items = self.menu.items();
             let visible = items.iter().any(|item| item.id() == self.remove.id());
@@ -265,6 +281,21 @@ mod native {
             self.update.set_text(text);
             self.update.set_enabled(enabled);
             self.sound.set_checked(settings.sound);
+            let items = self.preferences.items();
+            let visible = items.iter().any(|item| item.id() == self.santa.id());
+            if santa.is_some() != visible {
+                let result = if santa.is_some() {
+                    self.preferences.insert(&self.santa, 2)
+                } else {
+                    self.preferences.remove(&self.santa)
+                };
+                if let Err(error) = result {
+                    eprintln!("Could not update the Santa menu item: {error}");
+                }
+            }
+            if let Some(enabled) = santa {
+                self.santa.set_checked(enabled);
+            }
             self.startup.set_checked(start_on_login);
             for (percent, item) in &self.sizes {
                 item.set_checked(*percent == settings.size_percent);
@@ -277,6 +308,7 @@ mod native {
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
+    use crate::desktop::shell;
     use anyhow::Result;
     use ksni::{
         Icon, MenuItem,
@@ -285,12 +317,13 @@ mod native {
     };
     use std::sync::Mutex;
 
-    struct Item {
+    pub struct Item {
         language: Language,
         settings: Settings,
         start_on_login: bool,
         multiple: bool,
         status: Status,
+        santa: Option<bool>,
         icon: Vec<Icon>,
         proxy: Mutex<Proxy>,
     }
@@ -331,6 +364,40 @@ mod native {
                     .into()
                 })
                 .collect();
+            let mut preferences = vec![
+                SubMenu {
+                    label: text.size.into(),
+                    submenu: sizes,
+                    ..Default::default()
+                }
+                .into(),
+                CheckmarkItem {
+                    label: text.sound.into(),
+                    checked: self.settings.sound,
+                    activate: Box::new(|item: &mut Self| item.send(Command::ToggleSound)),
+                    ..Default::default()
+                }
+                .into(),
+                CheckmarkItem {
+                    label: text.start_on_login.into(),
+                    checked: self.start_on_login,
+                    activate: Box::new(|item: &mut Self| item.send(Command::ToggleStartup)),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+            if let Some(enabled) = self.santa {
+                preferences.insert(
+                    2,
+                    CheckmarkItem {
+                        label: text.santa.into(),
+                        checked: enabled,
+                        activate: Box::new(|item: &mut Self| item.send(Command::ToggleSanta)),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
             let mut menu = vec![
                 StandardItem {
                     label: format!("{PRODUCT} v{}", update::VERSION),
@@ -348,28 +415,7 @@ mod native {
                 MenuItem::Separator,
                 SubMenu {
                     label: text.settings.into(),
-                    submenu: vec![
-                        SubMenu {
-                            label: text.size.into(),
-                            submenu: sizes,
-                            ..Default::default()
-                        }
-                        .into(),
-                        CheckmarkItem {
-                            label: text.sound.into(),
-                            checked: self.settings.sound,
-                            activate: Box::new(|item: &mut Self| item.send(Command::ToggleSound)),
-                            ..Default::default()
-                        }
-                        .into(),
-                        CheckmarkItem {
-                            label: text.start_on_login.into(),
-                            checked: self.start_on_login,
-                            activate: Box::new(|item: &mut Self| item.send(Command::ToggleStartup)),
-                            ..Default::default()
-                        }
-                        .into(),
-                    ],
+                    submenu: preferences,
                     ..Default::default()
                 }
                 .into(),
@@ -403,7 +449,49 @@ mod native {
         }
     }
 
-    pub struct Tray(Handle<Item>);
+    pub enum Tray {
+        Item(Handle<Item>),
+        /// GNOME shows no tray icons by itself, so the extension has a menu.
+        Panel(&'static std::sync::Arc<shell::Shell>, Language),
+    }
+
+    fn panel(
+        language: Language,
+        settings: Settings,
+        start_on_login: bool,
+        multiple: bool,
+        status: Status,
+        santa: Option<bool>,
+    ) -> Vec<shell::Entry> {
+        let text = language.strings();
+        let item = |id: &str, label: &str, state| (id.into(), label.into(), String::new(), state);
+        let (update_text, update_enabled) = update_item(language, status);
+        let version = format!("{PRODUCT} v{}", update::VERSION);
+        let mut menu = vec![
+            item("version", &version, -2),
+            item("update", &update_text, if update_enabled { -1 } else { -2 }),
+            item("", "", -1),
+        ];
+        menu.extend(size_options(language, settings.size_percent).map(
+            |(percent, label, checked)| {
+                let id = format!("{}{percent}", shell::SIZE);
+                (id, label, text.size.into(), i32::from(checked))
+            },
+        ));
+        menu.extend([
+            item("sound", text.sound, i32::from(settings.sound)),
+            item("startup", text.start_on_login, i32::from(start_on_login)),
+        ]);
+        if let Some(enabled) = santa {
+            menu.push(item("santa", text.santa, i32::from(enabled)));
+        }
+        menu.extend([item("website", text.website, -1), item("", "", -1)]);
+        if multiple {
+            menu.push(item("remove", text.remove, -1));
+        }
+        menu.push(item("quit", text.quit, -1));
+        menu
+    }
 
     impl Tray {
         pub fn new(
@@ -412,6 +500,22 @@ mod native {
             start_on_login: bool,
             proxy: Proxy,
         ) -> Result<Self> {
+            // Keep the menu available even if a separate tray extension goes
+            // away. Explicit --windowed sessions stay independent of the Shell.
+            if crate::desktop::requested()
+                && let Some(shell) = shell::get()
+            {
+                shell.listen(proxy)?;
+                shell.show_menu(panel(
+                    language,
+                    settings,
+                    start_on_login,
+                    false,
+                    Status::Checking,
+                    None,
+                ));
+                return Ok(Self::Panel(shell, language));
+            }
             let icon = [24, 48]
                 .into_iter()
                 .map(|size| {
@@ -431,12 +535,13 @@ mod native {
                 language,
                 settings,
                 start_on_login,
+                santa: None,
                 icon,
                 multiple: false,
                 status: Status::Checking,
                 proxy: Mutex::new(proxy),
             };
-            Ok(Self(item.spawn()?))
+            Ok(Self::Item(item.spawn()?))
         }
 
         pub fn set_state(
@@ -445,13 +550,92 @@ mod native {
             start_on_login: bool,
             multiple: bool,
             status: Status,
+            santa: Option<bool>,
         ) {
-            self.0.update(|item| {
-                item.multiple = multiple;
-                item.settings = settings;
-                item.start_on_login = start_on_login;
-                item.status = status;
-            });
+            match self {
+                Self::Item(item) => {
+                    item.update(|item| {
+                        item.multiple = multiple;
+                        item.settings = settings;
+                        item.start_on_login = start_on_login;
+                        item.status = status;
+                        item.santa = santa;
+                    });
+                }
+                Self::Panel(shell, language) => {
+                    shell.show_menu(panel(
+                        *language,
+                        settings,
+                        start_on_login,
+                        multiple,
+                        status,
+                        santa,
+                    ));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_panel_follows_the_tray_menu() {
+            let menu = |startup, multiple, status, santa| {
+                panel(
+                    Language::English,
+                    Settings::default(),
+                    startup,
+                    multiple,
+                    status,
+                    santa,
+                )
+            };
+            let state = |menu: &[shell::Entry], id: &str| {
+                menu.iter().find(|entry| entry.0 == id).map(|entry| entry.3)
+            };
+            let one = menu(false, false, Status::Current, None);
+            assert_eq!(one[0].1, format!("{PRODUCT} v{}", update::VERSION));
+            assert_eq!(state(&one, "version"), Some(-2));
+            assert_eq!(state(&one, "startup"), Some(0));
+            assert_eq!(state(&one, "remove"), None);
+            // Launching the app again is the only way to add one more.
+            assert_eq!(state(&one, "add"), None);
+            let several = menu(true, true, Status::Current, None);
+            assert_eq!(state(&several, "startup"), Some(1));
+            assert_eq!(state(&several, "remove"), Some(-1));
+            for (status, expected) in [
+                (Status::Checking, -2),
+                (Status::Installing, -2),
+                (Status::Current, -1),
+                (Status::Available([1, 2, 3, 0]), -1),
+            ] {
+                assert_eq!(
+                    state(&menu(false, false, status, None), "update"),
+                    Some(expected)
+                );
+            }
+        }
+
+        #[test]
+        fn the_panel_shows_santa_only_on_christmas_day() {
+            let menu = |santa| {
+                panel(
+                    Language::English,
+                    Settings::default(),
+                    false,
+                    false,
+                    Status::Current,
+                    santa,
+                )
+            };
+            let state = |menu: &[shell::Entry], id: &str| {
+                menu.iter().find(|entry| entry.0 == id).map(|entry| entry.3)
+            };
+            assert_eq!(state(&menu(None), "santa"), None);
+            assert_eq!(state(&menu(Some(true)), "santa"), Some(1));
+            assert_eq!(state(&menu(Some(false)), "santa"), Some(0));
         }
     }
 }
@@ -465,7 +649,7 @@ mod native {
             let _ = (PRODUCT, portrait);
             anyhow::bail!("No tray on this platform")
         }
-        pub fn set_state(&self, _: Settings, _: bool, _: bool, _: Status) {}
+        pub fn set_state(&self, _: Settings, _: bool, _: bool, _: Status, _: Option<bool>) {}
     }
 }
 

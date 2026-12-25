@@ -6,6 +6,7 @@ mod appimage;
 mod audio;
 mod autostart;
 mod brain;
+mod calendar;
 mod company;
 mod contact;
 mod desktop;
@@ -39,7 +40,7 @@ mod update;
 mod voice;
 
 use anyhow::{Context, Result};
-use desktop::Desktop;
+use desktop::{Desktop, DisplayUse};
 use glam::Vec2;
 use guide::{Card, Guide};
 use lesson::Lesson;
@@ -159,6 +160,37 @@ fn surface_format(
     .find(|&format| (!transparent || format != Rgb10a2Unorm) && formats.contains(&format))
 }
 
+// Only retry failures specific to the overlay. A broken model, device or
+// ordinary window must still return the original error.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct OverlayUnavailable;
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for OverlayUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Desktop overlay unavailable")
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn with_window_fallback(result: Result<()>, windowed: impl FnOnce() -> Result<()>) -> Result<()> {
+    match result {
+        Err(error) if error.is::<OverlayUnavailable>() => {
+            eprintln!("{error:#}. Opening in a window.");
+            windowed().with_context(|| format!("Windowed startup also failed after {error:#}"))
+        }
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn isolated_surface_error(count: usize, error: &anyhow::Error) -> bool {
+    // Outdated and lost surfaces are reconfigured by draw(). An output
+    // disconnect (desktop::Lost) or an exhausted device affects the group.
+    count > 1 && matches!(error.downcast_ref(), Some(wgpu::SurfaceError::Other))
+}
+
 /// A native surface and what it shows.
 struct Pane {
     // The surface must drop before the Wayland layer it was created from.
@@ -192,7 +224,8 @@ impl Pane {
             .into_iter()
             .find(|a| capabilities.alpha_modes.contains(a));
             #[cfg(target_os = "linux")]
-            let alpha = alpha.or_else(|| desktop::x11_gl_alpha(target.winit_window()?, adapter));
+            let alpha =
+                alpha.or_else(|| desktop::x11_opaque_alpha(target.winit_window()?, adapter));
             config.alpha_mode = alpha.context("Transparent window unavailable. Try --windowed")?;
         }
         config.format = surface_format(&capabilities.formats, transparent)
@@ -315,6 +348,7 @@ impl Stage {
         mut desktop: Option<Desktop>,
         lesson: Option<Arc<Window>>,
         settings: Settings,
+        santa: bool,
         language: Option<Language>,
         others: &[Stage],
     ) -> Result<Self> {
@@ -345,7 +379,12 @@ impl Stage {
             home.set_cursor_hittest(false)?;
         }
         let surface = home.create_surface(&instance)?;
-        let (adapter, device, queue, rig) = if let Some(first) = others.first() {
+        // A second launch may target a different output. Check presentation
+        // support before sharing the first window's GPU with the new surface.
+        let shared = others.first();
+        #[cfg(target_os = "linux")]
+        let shared = shared.filter(|stage| stage.adapter.is_surface_supported(&surface));
+        let (adapter, device, queue, rig) = if let Some(first) = shared {
             (
                 first.adapter.clone(),
                 first.renderer.d.clone(),
@@ -353,17 +392,39 @@ impl Stage {
                 first.rig.clone(),
             )
         } else {
+            #[cfg(windows)]
+            let adapter = desktop::display_adapter(&instance, &surface, desktop.as_ref()).await?;
+            #[cfg(not(windows))]
             let adapter = render::adapter(&instance, Some(&surface)).await?;
             #[cfg(target_os = "linux")]
             let adapter = if transparent && !home.is_layer() {
-                desktop::x11_adapter(&instance, &surface, adapter)?
+                desktop::x11_adapter(&instance, &surface, adapter).context(OverlayUnavailable)?
             } else {
                 adapter
             };
             let (device, queue) = adapter.request_device(&Default::default()).await?;
-            (adapter, device, queue, Rc::new(Rig::load()?))
+            let rig = Rig::for_christmas(santa)?;
+            (adapter, device, queue, Rc::new(rig))
         };
-        let mut pane = Pane::new(home, surface, &adapter, &device, transparent)?;
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("MIGU_TRACE").is_some() {
+            let info = adapter.get_info();
+            eprintln!(
+                "[migu] {} ({:?}, {}), overlay: {transparent}, alpha: {:?}",
+                info.name,
+                info.backend,
+                info.driver,
+                surface.get_capabilities(&adapter).alpha_modes
+            );
+        }
+        let pane = Pane::new(home, surface, &adapter, &device, transparent);
+        #[cfg(target_os = "linux")]
+        let pane = if transparent {
+            pane.context(OverlayUnavailable)
+        } else {
+            pane
+        };
+        let mut pane = pane?;
         let mut waiting = None;
         if let Some(window) = lesson {
             let target = PaneTarget::Window(window);
@@ -527,10 +588,15 @@ impl Stage {
         // on the next update.
         let at = at.map(|p| {
             window
-                .and_then(|window| desktop.follow(Some(window), now, p))
+                .and_then(|window| desktop.follow(Some(window), now, p, true))
                 .unwrap_or(p)
         });
         home.set_visible(true);
+        // An X11 window manager ignores the level of a window it has not seen.
+        #[cfg(target_os = "linux")]
+        if let Some(window) = home.winit_window() {
+            window.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+        }
         let pane = std::mem::replace(&mut self.pane, home);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
@@ -672,6 +738,10 @@ impl Stage {
     // Native mouse events stop as soon as the surface passes clicks through.
     // Sample position only, so a wave in empty space can still summon Migu.
     fn poll_desktop(&mut self) -> Result<()> {
+        let waiting = self.waiting.as_ref().map(|(_, desktop)| desktop);
+        if let Some(desktop) = self.desktop.as_ref().or(waiting) {
+            desktop.watch();
+        }
         self.carry();
         self.watch_lesson();
         let Some(desktop) = &mut self.desktop else {
@@ -870,7 +940,7 @@ impl Stage {
         ) && self.touch.accepts_mouse(self.start.elapsed().as_secs_f32())
             && let Some(pos) = desktop.cursor_position()
         {
-            hand = desktop.follow(window, now, pos);
+            hand = desktop.follow(window, now, pos, self.pet.brain.act == brain::Action::Hold);
             switched |= hand.is_some();
             if switched {
                 desktop.carried = desktop.pressed;
@@ -882,7 +952,7 @@ impl Stage {
             && !switched
             && !desktop.fullscreen
             && let Some(pos) = desktop.contact(&self.pet.brain, &self.view)
-            && desktop.follow(window, now, pos).is_some()
+            && desktop.follow(window, now, pos, false).is_some()
         {
             desktop.scan(now, true);
             switched = true;
@@ -939,9 +1009,8 @@ impl Stage {
         Ok(moved)
     }
 
-    // The rig can wake at 120 Hz. Only a new exposure or a slide along with
-    // a window or the hand invalidates the window. An OS repaint always
-    // reuses the same drawing.
+    // The rig can wake at 120 Hz. Reuse the drawing between exposures,
+    // including when it slides or spins under the hand.
     fn update(&mut self, now: Instant) -> Result<()> {
         self.pump_platform(now)?;
         #[cfg(target_os = "linux")]
@@ -971,7 +1040,9 @@ impl Stage {
         }
         self.sync_audio();
         self.poll_desktop()?;
+        let rotation = self.pet.drawing.rotation;
         slide += self.pet.stick();
+        let turned = self.pet.drawing.rotation != rotation;
         // Smaller steps than a quarter of a pixel cannot be seen.
         let slid = slide.length() * self.view.scale > 0.25;
         if slid {
@@ -989,7 +1060,7 @@ impl Stage {
             self.pet.until_next()
         };
         self.next = now + Duration::from_secs_f32(interval);
-        if first || slid || previous != self.pet.frame || self.leaving.is_some() {
+        if first || slid || turned || previous != self.pet.frame || self.leaving.is_some() {
             if self.pane.is_layer() {
                 self.draw()?;
             } else {
@@ -1316,6 +1387,8 @@ fn stage(
 }
 struct App {
     stages: Vec<Stage>,
+    santa: Option<bool>,
+    next_calendar_check: Instant,
     // Also carry the group across a Wayland restart after losing an output.
     launch_count: usize,
     company: company::Company,
@@ -1323,10 +1396,50 @@ struct App {
     updates: update::Updates,
     start_on_login: bool,
     settings: Settings,
+    // Shared launch preference, independent of each pet's current screen.
+    display: Option<String>,
     proxy: Proxy,
     error: Option<anyhow::Error>,
 }
 impl App {
+    fn check_calendar(&mut self, now: Instant, christmas: Option<i32>) {
+        self.next_calendar_check = now + Duration::from_secs(1);
+        let setting = self.settings.santa_for(christmas);
+        // The item must disappear at midnight even if the outfit was already off.
+        if self.santa != setting {
+            self.santa = setting;
+            self.sync_tray();
+        }
+        let santa = setting.unwrap_or(false);
+        if self.stages.first().is_none_or(|s| s.rig.santa == santa)
+            || self.stages.iter().any(|s| !s.pet.can_change_outfit())
+        {
+            return;
+        }
+        let rig = match Rig::for_christmas(santa) {
+            Ok(rig) => Rc::new(rig),
+            Err(e) => {
+                eprintln!("Could not change Migu's outfit: {e:#}");
+                self.next_calendar_check = now + Duration::from_secs(60);
+                return;
+            }
+        };
+        for stage in &mut self.stages {
+            let renderer = &stage.renderer;
+            let mut next = Renderer::new(
+                renderer.d.clone(),
+                renderer.q.clone(),
+                &rig,
+                stage.pane.config.format,
+            );
+            next.frugal = renderer.frugal;
+            stage.renderer = next;
+            stage.rig = rig.clone();
+            stage.pet.change_outfit(&rig);
+            stage.pane.request_redraw();
+        }
+    }
+
     fn sync_tray(&self) {
         if let Some(tray) = &self.tray {
             tray.set_state(
@@ -1334,19 +1447,54 @@ impl App {
                 self.start_on_login,
                 self.stages.len() > 1,
                 self.updates.status(),
+                self.santa,
             );
         }
     }
 
     fn save_settings(&mut self) {
-        self.settings.save();
+        self.settings.save(self.display.as_deref());
         for stage in &mut self.stages {
             stage.apply_settings(self.settings);
         }
     }
 
+    fn carried_to(&mut self, el: &ActiveEventLoop, usage: DisplayUse) -> Option<String> {
+        let desktops = self.stages.iter_mut().filter_map(|s| s.desktop.as_mut());
+        desktop::carried_to(el, desktops, usage)
+    }
+
+    fn remember_display(&mut self, el: &ActiveEventLoop, usage: DisplayUse) {
+        if let Some(display) = self.carried_to(el, usage)
+            && self.display.as_ref() != Some(&display)
+        {
+            self.display = Some(display);
+            self.settings.save(self.display.as_deref());
+        }
+    }
+
     fn add(&mut self, el: &ActiveEventLoop) -> Result<()> {
-        let desktop = Desktop::new(el);
+        // Keep later launches in the same windowed session. A tutorial with
+        // a hidden desktop pane is still an overlay session.
+        #[cfg(target_os = "linux")]
+        if self
+            .stages
+            .first()
+            .is_some_and(|s| s.desktop.is_none() && s.waiting.is_none())
+        {
+            return self.add_stage(el, None);
+        }
+        let pending = self.carried_to(el, DisplayUse::Add);
+        let desktop = Desktop::new(el, pending.as_deref().or(self.display.as_deref()));
+        // A stage isn't registered until initialization succeeds. Drop the
+        // failed surface and its Wayland connection before creating another.
+        let result = self.add_stage(el, desktop);
+        #[cfg(target_os = "linux")]
+        let result = with_window_fallback(result, || self.add_stage(el, None));
+        result
+    }
+
+    fn add_stage(&mut self, el: &ActiveEventLoop, desktop: Option<Desktop>) -> Result<()> {
         let first = self.stages.is_empty();
         let tutorial = first && !self.settings.tutorial_done;
         let attributes = Window::default_attributes().with_title(strings::PRODUCT);
@@ -1368,6 +1516,8 @@ impl App {
             let home = if d.uses_window() {
                 let home = d.attributes(attributes.clone()).with_visible(!tutorial);
                 let home = el.create_window(home)?;
+                #[cfg(target_os = "macos")]
+                desktop::join_all_spaces(&home);
                 #[cfg(windows)]
                 desktop::brand(&home);
                 Some(home)
@@ -1407,12 +1557,30 @@ impl App {
             desktop,
             lesson.map(Arc::new),
             self.settings,
+            self.santa.unwrap_or(false),
             tutorial.then(Language::system),
             &self.stages,
         ))?;
         self.stages.push(stage);
         self.company.changed(self.stages.len(), Instant::now());
         Ok(())
+    }
+
+    fn stage_failed(&mut self, el: &ActiveEventLoop, index: usize, error: anyhow::Error) {
+        #[cfg(target_os = "linux")]
+        if isolated_surface_error(self.stages.len(), &error) {
+            eprintln!(
+                "Closing Migu {} after a presentation error: {error:#}",
+                index + 1
+            );
+            self.remove(index);
+            self.sync_tray();
+            return;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = index;
+        self.error = Some(error);
+        el.exit();
     }
 
     fn remove(&mut self, index: usize) {
@@ -1450,6 +1618,15 @@ impl ApplicationHandler<Command> for App {
                 self.settings.sound = !self.settings.sound;
                 self.save_settings();
             }
+            Command::ToggleSanta => {
+                // A native menu can stay open across midnight.
+                let christmas = calendar::christmas_year();
+                if let Some(year) = christmas {
+                    self.settings.toggle_santa(year);
+                    self.settings.save(self.display.as_deref());
+                }
+                return self.check_calendar(Instant::now(), christmas);
+            }
             Command::SetSize(percent) => {
                 if settings::SIZES.contains(&percent) && percent != self.settings.size_percent {
                     self.settings.size_percent = percent;
@@ -1470,6 +1647,12 @@ impl ApplicationHandler<Command> for App {
                 if self.updates.finish(self.stages.len()) {
                     return el.exit();
                 }
+            }
+            // Only a new process can move from Wayland to Xwayland.
+            #[cfg(target_os = "linux")]
+            Command::ToDesktop => {
+                self.error = Some(desktop::Lost.into());
+                return el.exit();
             }
             Command::Quit => return el.exit(),
         }
@@ -1546,13 +1729,15 @@ impl ApplicationHandler<Command> for App {
             }
         }
         if let Err(e) = self.stages[index].handle(event) {
-            self.error = Some(e);
-            el.exit();
+            self.stage_failed(el, index, e);
         }
     }
-    fn exiting(&mut self, _: &ActiveEventLoop) {
+    fn exiting(&mut self, el: &ActiveEventLoop) {
+        self.remember_display(el, DisplayUse::Quit(Instant::now()));
         // Drop the GPU surfaces before winit tears down the Wayland connection.
-        self.launch_count = self.stages.len();
+        if !self.stages.is_empty() {
+            self.launch_count = self.stages.len();
+        }
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -1560,12 +1745,18 @@ impl ApplicationHandler<Command> for App {
             return;
         }
         let now = Instant::now();
+        if now >= self.next_calendar_check {
+            self.check_calendar(now, calendar::christmas_year());
+        }
         if self.updates.due(now) {
             self.updates.check(&self.proxy);
             self.sync_tray();
         }
-        let mut wake = self.updates.next_check();
-        for s in &mut self.stages {
+        let mut wake = self.next_calendar_check;
+        if let Some(update) = self.updates.next_check() {
+            wake = wake.min(update);
+        }
+        for (index, s) in self.stages.iter_mut().enumerate() {
             if now >= s.next {
                 let result = if s.hidden {
                     // An unplugged display may leave its overlay occluded.
@@ -1575,21 +1766,24 @@ impl ApplicationHandler<Command> for App {
                     s.update(now)
                 };
                 if let Err(e) = result {
-                    self.error = Some(e);
-                    el.exit();
+                    self.stage_failed(el, index, e);
+                    if !el.exiting() {
+                        el.set_control_flow(ControlFlow::Poll);
+                    }
                     return;
                 }
             }
             if !s.hidden || s.desktop.is_some() {
-                wake = Some(wake.map_or(s.next, |at| at.min(s.next)));
+                wake = wake.min(s.next);
             }
         }
         if !self.settings.tutorial_done && self.stages.iter().any(|s| s.settings.tutorial_done) {
             self.settings.tutorial_done = true;
             self.save_settings();
         }
+        self.remember_display(el, DisplayUse::Save(now));
         self.company.update(&mut self.stages, now);
-        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        el.set_control_flow(ControlFlow::WaitUntil(wake));
     }
 }
 fn main() -> Result<()> {
@@ -1607,7 +1801,7 @@ fn main() -> Result<()> {
     };
     #[cfg(windows)]
     desktop::identify();
-    let mut settings = Settings::load();
+    let (mut settings, display) = Settings::load();
     if std::env::args_os().any(|s| s == "--tutorial") {
         settings.tutorial_done = false;
     }
@@ -1626,12 +1820,24 @@ fn main() -> Result<()> {
                 ActivationPolicy::Regular
             });
     }
+    #[cfg(target_os = "linux")]
+    if desktop::requested() && desktop::shell::get().is_some() {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        // Wayland has no way to place her or keep her on top. Xwayland does.
+        builder.with_x11();
+    }
     let event_loop = builder.build()?;
     #[cfg(target_os = "macos")]
     reopen::install(event_loop.create_proxy());
     instance.listen(event_loop.create_proxy());
+    #[cfg(target_os = "linux")]
+    if desktop::requested() {
+        desktop::shell::wait_for_extension(event_loop.create_proxy());
+    }
     let mut app = App {
         stages: Vec::new(),
+        santa: settings.santa_for(calendar::christmas_year()),
+        next_calendar_check: Instant::now(),
         launch_count: update::launch_count(),
         company: company::Company::default(),
         tray: None,
@@ -1641,6 +1847,7 @@ fn main() -> Result<()> {
             false
         }),
         settings,
+        display,
         proxy: event_loop.create_proxy(),
         error: None,
     };

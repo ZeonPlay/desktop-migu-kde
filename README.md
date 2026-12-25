@@ -18,9 +18,9 @@ Shake your cursor from side to side two or three times. When Migu runs over and 
 2. Make it executable: `chmod +x Desktop-Migu-x86_64.AppImage`.
 3. Open it. Her tray icon has the settings and **Quit Migu**.
 
-Keep it in a folder you can write to, such as `~/Applications`, so she can update herself. You need a 64-bit PC (x86_64) with glibc 2.35 or newer and working graphics drivers. What she can do on your desktop depends on the [session](#calling-migu-on-wayland).
+Keep it in a folder you can write to, such as `~/Applications`, so she can update herself. You need a 64-bit PC (x86_64) with glibc 2.35 or newer and working graphics drivers. Without FUSE, start her with `--appimage-extract-and-run`. What she can do on your desktop depends on the [session](#calling-migu-on-wayland).
 
-This fork has no macOS or Windows downloads. Get those, and the Linux `tar.gz` with its installer, from [the original’s releases](https://github.com/mercen-lee/desktop-migu/releases/latest).
+This fork has no macOS or Windows downloads. Get those, and the Linux `tar.gz` with its installer, input rules and GNOME extension, from [the original’s releases](https://github.com/mercen-lee/desktop-migu/releases/latest).
 
 The tutorial opens on your first launch. Pick Migu up at the end to bring her onto your desktop.
 
@@ -46,7 +46,7 @@ To publish a release, raise the number in `src/update/mod.rs`, run the KDE build
 | Cheer her up | Move the cursor back and forth in short strokes over her head. |
 | Mute or quit | Turn off **Settings → Sound effects** or choose **Quit Migu**. |
 
-On macOS, Windows and X11, Migu starts on your primary monitor. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display she starts on, and only KDE Plasma can move her to another one. There she can run to a monitor on the left or right when you call. Carry her to one above or below.
+On macOS, Windows and X11, Migu starts on the monitor you last carried her to, or on your primary monitor if that one is disconnected. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display she starts on, and only KDE Plasma can move her to another one. There she can run to a monitor on the left or right when you call. Carry her to one above or below.
 
 On KDE Plasma, KWin gets a small [script](src/desktop/wayland/kwin.js) while she is running and loses it when she quits. It reports the pointer position and window geometry only, and leaves your KDE settings alone.
 
@@ -100,24 +100,39 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
 
 #### Calling Migu on Wayland
 
-On compositors such as niri that don’t expose global cursor coordinates, Migu detects shakes from relative mouse or touchpad movement. She estimates the cursor position outside her own window, so it can drift. Clicks and pats use only the input Wayland delivers over Migu.
+On niri, Migu can read the real pointer position through `ext-image-copy-capture` cursor sessions when all active displays are available. This requires no input device permissions and captures no screen contents. Migu stays on the display where she appeared. When exact tracking is unavailable on Wayland, she uses relative mouse or touchpad movement to detect shakes. This estimate can drift. Clicks and pats still use only the input Wayland delivers over Migu.
 
-- Run `migu --check-input` to see which pointing devices are available. You can still interact directly with Migu without extra permissions.
-- The installer’s optional `--input-access` flag uses administrator privileges to install `/etc/udev/rules.d/70-migu-mouse.rules`. The rule covers mice, pointing sticks and touchpads that aren’t classified as keyboards. The app also excludes composite devices with keyboard keys.
+- Run `migu --check-input` to see which pointing devices are available for the relative-movement fallback. You can still interact directly with Migu without extra permissions.
+- The installer’s optional `--input-access` flag uses administrator privileges to install `/etc/udev/rules.d/70-migu-mouse.rules`. Install it only when Migu cannot get global cursor coordinates. The rule covers mice, pointing sticks and touchpads that aren’t classified as keyboards. The app also excludes composite devices with keyboard keys.
 - **Device permissions matter.** systemd’s `uaccess` grants the active user read and write access to those devices. Migu opens them read-only, but other programs running under the same account can use those permissions too.
 - To remove the rule, quit Migu and run the installer with `--remove-input-access`. If access persists, reconnect the device or restart your system, then check again with `migu --check-input`.
+
+#### Migu on GNOME Wayland
+
+GNOME doesn’t tell apps where the cursor and other windows are, so Migu needs a small Shell extension. Install the app, run this from the repository root, then log out and back in. In a release archive, run `./install-gnome.sh` instead. It targets GNOME 46 or later.
+
+```sh
+tools/install-gnome.sh
+```
+
+Turn the extension on to call Migu and off to send her away. If she’s already playing in a window, she moves to the desktop with everyone she’s with. To start her at login, turn that on in her menu. Her menu appears in the GNOME top bar. Launch with `--windowed` to keep Migu in a window independent of the extension. The extension reports only cursor and window positions and whether the primary mouse button is down, never titles or contents. It answers only the installed app, so a build that isn’t installed opens in a window. This isn’t a complete barrier against other programs running as the same user.
+
+The app updater doesn’t update the extension. To update it, run the installer from the new release and log out and back in. If you change the display scale and dragging or sitting on windows stops lining up, restart Migu.
 
 Linux desktop features depend on your compositor.
 
 | Session | Desktop support |
 | --- | --- |
-| niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. With access to a pointing device, she responds to cursor shakes over an empty desktop. |
+| niri | Migu uses a wlr-layer-shell overlay and reads window positions and open/close events through niri IPC. She uses cursor sessions when available. Otherwise, calling her over an empty desktop needs pointing device access. |
 | Hyprland | Full desktop support. Migu uses wlr-layer-shell and Hyprland IPC to track windows, global cursor coordinates and full-screen state. |
 | KDE Plasma 6 on Wayland | Full desktop support, including standing on panels. A KWin script reads window positions and global cursor coordinates while Migu is running. |
+| GNOME on Wayland | Runs on Xwayland beside a Shell extension that reads window positions and global cursor coordinates. The extension also calls Migu and sends her away. Without it, she opens in a window. |
 | X11 | Requires a compositor and an EWMH-compatible window manager. |
 | Other Wayland sessions | With wlr-layer-shell, Migu plays on the floor and stays clear of space reserved for panels. She can respond to shakes over an empty desktop with pointing device access, but cannot read window positions or global cursor coordinates. Without wlr-layer-shell, she opens in a window. |
 
 On X11, transparent windows can disappear with Mesa’s software Vulkan driver (lavapipe) before version 24.0.2. The app switches to OpenGL automatically in that case. Fedora users need `mesa-libEGL` and `mesa-dri-drivers` for this fallback.
+
+If the graphics driver cannot provide a transparent surface, Migu opens in a regular window. Launching again adds another window to the same session. To see the graphics backend and supported alpha modes, start the first copy with `MIGU_TRACE=1 ./migu`.
 
 The tray icon appears in panels and shells that support StatusNotifierItem over D-Bus, including Noctalia and Waybar. Migu keeps running even without a tray.
 

@@ -3,17 +3,19 @@
 # user's XDG directories. Run with sh tools/test-linux-scripts.sh.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temp=$(mktemp -d "${TMPDIR:-/tmp}/migu-linux-scripts.XXXXXX")
 trap 'rm -rf "$temp"' EXIT
 
 export HOME="$temp/home"
 project="$temp/project"
 mkdir -p "$HOME" "$project/tools" "$project/packaging/linux" "$project/assets/icons" \
-  "$project/assets/fonts" "$project/target/release" "$project/bin"
-cp "$root/tools/package-linux.sh" "$root/tools/install-linux.sh" \
-  "$root/tools/release-env.sh" "$project/tools/"
-cp "$root/packaging/linux/install.sh" "$root/packaging/linux/net.mercen.migu.desktop" \
+  "$project/assets/fonts" "$project/target/release" "$project/bin" "$project/gnome"
+cp "$root/tools/package-appimage.sh" "$root/tools/package-linux.sh" "$root/tools/install-linux.sh" \
+  "$root/tools/release-env.sh" "$root/tools/install-gnome.sh" "$project/tools/"
+cp -R "$root/gnome/migu@mercen.net" "$project/gnome/"
+cp "$root/packaging/linux/install.sh" "$root/packaging/linux/install-gnome.sh" \
+  "$root/packaging/linux/net.mercen.migu.desktop" \
   "$root/packaging/linux/70-migu-mouse.rules" "$project/packaging/linux/"
 printf '#!/bin/sh\nexit 0\n' > "$project/target/release/migu"
 printf 'icon\n' > "$project/assets/icons/icon-256.png"
@@ -44,9 +46,33 @@ rm -rf "$project/dist"
 tools/package-linux.sh
 test -s "$project/dist/Desktop-Migu-Linux-x64.tar.gz"
 
+# Validate the AppDir and pinned runtime arguments without downloading tools.
+cat > "$project/bin/appimagetool" <<'EOF'
+#!/bin/sh
+set -eu
+test "$ARCH" = x86_64
+test "$VERSION" = "$MIGU_VERSION"
+test "$1" = --no-appstream
+test "$2" = --runtime-file
+test "$3" = "$APPIMAGE_RUNTIME"
+test -x "$4/AppRun"
+test -x "$4/usr/bin/migu"
+APPDIR="$4" "$4/AppRun" --version
+test -z "$(find "$4" -type l -print)"
+test -s "$4/.DirIcon"
+test -s "$4/net.mercen.migu.desktop"
+test -s "$4/usr/share/licenses/migu/LICENSE"
+cp "$4/usr/bin/migu" "$5"
+EOF
+chmod +x "$project/bin/appimagetool"
+unset CARGO_BUILD_TARGET
+APPIMAGE_RUNTIME="$temp/runtime file" tools/package-appimage.sh
+test -x dist/Desktop-Migu-x86_64.AppImage
+cmp dist/Desktop-Migu-x86_64.AppImage target/release/migu
+
 dollar='$'
 quote='"'
-backslash='\'
+backslash="\\"
 data="$temp/Data % dollar${dollar} quote${quote} slash${backslash}"
 bindir="$data/bin"
 datadir="$data/data"
@@ -65,6 +91,35 @@ tar -C "$temp/unpacked" -xzf "$project/dist/Desktop-Migu-Linux-x64.tar.gz"
 grep -Fx "$expected_exec" "$desktop" >/dev/null
 grep -Fx "$expected_try_exec" "$desktop" >/dev/null
 cmp "$desktop" "$config/autostart/net.mercen.migu.desktop"
+
+# The GNOME extension installs from the archive and from the source tree, and
+# joins the enabled ones once.
+cat > "$project/bin/gsettings" <<'EOF'
+#!/bin/sh
+case "$1 $3" in
+  "get enabled-extensions") cat "$ENABLED" ;;
+  "get disable-user-extensions") echo false ;;
+  "set enabled-extensions") printf '%s\n' "$4" > "$ENABLED" ;;
+esac
+EOF
+chmod +x "$project/bin/gsettings"
+export ENABLED="$temp/enabled"
+extension="$datadir/gnome-shell/extensions/migu@mercen.net"
+for start in '@as []' "['other@example.com']"; do
+  for installer in "$temp/unpacked/Desktop-Migu-Linux-x64/install-gnome.sh" tools/install-gnome.sh; do
+    rm -rf "$extension"
+    printf '%s\n' "$start" > "$ENABLED"
+    "$installer" >/dev/null
+    "$installer" >/dev/null
+    cmp "$extension/extension.js" "$root/gnome/migu@mercen.net/extension.js"
+    cmp "$extension/metadata.json" "$root/gnome/migu@mercen.net/metadata.json"
+    test -s "$extension/icon.png"
+    case "$start" in
+      '@as []') grep -Fx "['migu@mercen.net']" "$ENABLED" >/dev/null ;;
+      *) grep -Fx "['other@example.com', 'migu@mercen.net']" "$ENABLED" >/dev/null ;;
+    esac
+  done
+done
 
 # Exercise both permission paths without modifying any system files, even as root.
 export PRIVILEGED_LOG="$temp/privileged"

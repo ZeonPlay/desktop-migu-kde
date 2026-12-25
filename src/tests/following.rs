@@ -228,3 +228,53 @@ fn on_a_window_that_reaches_the_edge_she_gets_there_without_a_bump() {
     }
     assert!(p.brain.chase_active, "forgot the call in {:?}", p.brain.act);
 }
+
+#[test]
+fn a_spin_turns_the_displayed_pose_between_drawings() {
+    let r = rig();
+    let heading = |d: &render::Drawing| {
+        let point = |id: usize| d.screen_point(d.points[r.parts[id].vertices.start].truncate());
+        (point(rig::CAP) - (point(rig::BOOTS[0]) + point(rig::BOOTS[1])) * 0.5).to_angle()
+    };
+    for (mode, rate, direction) in [(Hold, 120, 1.), (Hang, 60, -1.)] {
+        let mut p = pet();
+        let center = Vec2::new(0., 2.17);
+        let start = center + Vec2::X * 0.46;
+        if mode == Hold {
+            grab_tie(&mut p);
+            p.moved(r, start, 0.1);
+        } else {
+            p.moved(r, start, 0.);
+            p.brain.enter(Hang);
+        }
+        steps(&mut p, 23);
+        let mut previous = heading(&p.drawing);
+        let mut peak = 0f32;
+        let mut turns = 0;
+        let initial = p.frame;
+        for i in 1..=rate {
+            let t = i as f32 / rate as f32;
+            let q = center + Vec2::from_angle(direction * std::f32::consts::TAU * 2.15 * t) * 0.46;
+            p.moved(r, q, t + 1.21);
+            p.advance(r, 1. / rate as f32, t + 1.21);
+            p.stick();
+            assert_eq!(p.brain.act, mode);
+            let d = &p.drawing;
+            let pin = match mode {
+                Hold => p.brain.hold.unwrap().position(r, &d.points).truncate(),
+                _ => d.pin.unwrap(),
+            };
+            assert!(d.screen_point(pin).distance(q) < 1e-4);
+            let angle = heading(d);
+            if i > rate / 2 {
+                let change = brain::wrap(angle - previous).abs().to_degrees();
+                peak = peak.max(change);
+                turns += i32::from(change > 0.08);
+            }
+            previous = angle;
+        }
+        assert_eq!(p.frame - initial, crate::timing::FPS as u64);
+        assert_eq!(turns, rate / 2, "{mode:?} at {rate} Hz, peak jump {peak}°");
+        assert!(peak < 1200. / rate as f32, "{mode:?}: {peak}°");
+    }
+}

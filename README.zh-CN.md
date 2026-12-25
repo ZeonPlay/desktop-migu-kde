@@ -15,6 +15,8 @@
 
 在 Linux x64 上，从[最新发行版](https://github.com/mercen-lee/desktop-migu/releases/latest)下载并解压 `Desktop-Migu-Linux-x64.tar.gz`，然后在解压后的目录中运行 `./migu`。如果找不到该文件，可以[从源码构建](#从源码构建)。所需的库和各桌面环境的支持情况请参阅 [Fedora 安装说明](#在-fedora-上运行)。
 
+如果发行版中有 `Desktop-Migu-x86_64.AppImage`，也可以直接下载这一个文件。运行 `chmod +x Desktop-Migu-x86_64.AppImage` 授予执行权限，然后运行 `./Desktop-Migu-x86_64.AppImage`。没有 FUSE 时，请添加 `--appimage-extract-and-run` 参数。启用登录时自动启动之前，请将文件移到固定位置。安装脚本、输入设备规则和 GNOME 扩展包含在 tar.gz 压缩包中。
+
 首次运行会打开教程窗口。最后把 Fufu 抱起来，就能把她带到桌面上。
 
 ### 更新
@@ -39,7 +41,7 @@
 | 哄她开心 | 在头顶上方短距离来回移动鼠标抚摸她。 |
 | 关闭声音或退出 | 点击 Fufu 图标，在 **设置 → 音效** 中关闭声音，或选择 **退出 Fufu**。 |
 
-在 macOS、Windows 和 X11 中，Fufu 会从主显示器开始。拔掉正在使用的显示器时，她会回到仍然可用的显示器。在 Wayland 中，她会在合成器指定的显示器上运行。
+在 macOS、Windows 和 X11 中，Fufu 会从上次带她去的显示器开始；如果该显示器未连接，则从主显示器开始。拔掉正在使用的显示器时，她会回到仍然可用的显示器。在 Wayland 中，她会在合成器指定的显示器上运行。
 
 托盘图标只有一个，大小和音效设置由所有 Fufu 共享。完全退出应用后再次打开时，会从一只 Fufu 开始。选择的大小会在下次启动后保留。教程中会以默认大小显示，避免遮挡说明。在窗口模式下，可用 `S` 键依次切换四种大小。
 
@@ -91,24 +93,39 @@ sudo dnf install libwayland-client libwayland-cursor libwayland-egl \
 
 #### 在 Wayland 上晃动鼠标来呼唤 Fufu
 
-在 niri 等不会提供全局鼠标位置的环境中，应用会根据鼠标或触控板的相对移动来识别晃动。Fufu 以外区域的鼠标位置是估算值，可能与实际位置有差异。点击和抚摸只会处理 Wayland 在 Fufu 上方传递的输入。
+在 niri 上，如果所有启用的显示器都能建立 `ext-image-copy-capture` 光标会话，Fufu 就能读取真实的光标位置，无需输入设备权限，也不会截取屏幕内容。Fufu 会留在最初出现的显示器上。在 Wayland 上无法获取准确位置时，Fufu 会根据鼠标或触控板的相对移动识别晃动，估算的位置可能有偏差。点击和抚摸只会处理 Wayland 在 Fufu 上方传递的输入。
 
-- 使用 `migu --check-input` 查看可用的指针设备。没有访问权限时，仍可在 Fufu 上方使用鼠标。
-- `--input-access` 是可选项。它会以管理员权限安装 `/etc/udev/rules.d/70-migu-mouse.rules`。此规则适用于未归类为键盘的鼠标、指点杆和触控板。应用也会排除带有键盘按键的复合设备。
+- 使用 `migu --check-input` 查看可用的指针设备；它只用于相对移动的备用路径。没有访问权限时，仍可在 Fufu 上方使用鼠标。
+- `--input-access` 仅在无法获取全局光标坐标时需要。它会以管理员权限安装 `/etc/udev/rules.d/70-migu-mouse.rules`。此规则适用于未归类为键盘的鼠标、指点杆和触控板。应用也会排除带有键盘按键的复合设备。
 - 请注意 **权限范围**。systemd 的 `uaccess` 会把相关设备的读写权限授予当前活跃的用户帐户。Fufu 只会以只读方式打开设备，不过同一用户运行的其他程序也可以使用这项权限。
 - 要移除规则，请先退出 Fufu，再以 `--remove-input-access` 运行安装程序。如果旧权限仍保留，请重新连接设备或重启系统，然后用 `migu --check-input` 确认。
+
+#### 在 GNOME Wayland 上使用
+
+GNOME 不会告诉应用其他窗口和鼠标的位置，因此需要一个小型 Shell 扩展。安装应用后，在仓库根目录运行以下命令，然后重新登录。如果使用发布压缩包，请运行 `./install-gnome.sh`。面向 GNOME 46 及以上版本。
+
+```sh
+tools/install-gnome.sh
+```
+
+打开扩展后 Fufu 会出现，关闭后会消失。如果她正在窗口模式中运行，会保持原有数量移动到桌面。要在登录时自动启动，请在 Fufu 的菜单中开启。菜单会显示在 GNOME 顶栏。使用 `--windowed` 启动时，开关扩展都不会影响窗口模式。扩展只提供鼠标和窗口的位置以及鼠标主键是否按下，不会发送标题或内容。扩展只回应已安装的 Fufu，因此未安装的构建会以窗口模式打开。这并不能完全阻止以同一用户身份运行的其他程序。
+
+更新应用时，扩展不会自动更新。要更新扩展，请运行新版发布包中的扩展安装脚本，然后注销并重新登录。如果调整显示缩放比例后拖动时光标位置或坐在窗口上的位置出现偏差，请重启 Fufu。
 
 Linux 桌面模式在不同合成器上的支持范围不同。
 
 | 会话 | 桌面模式 |
 | --- | --- |
-| niri | 使用 wlr-layer-shell 覆盖层运行。通过 niri IPC 读取窗口的位置和开关状态。能够读取指针设备时，即使在空白桌面上也可以通过晃动鼠标呼唤 Fufu。 |
+| niri | 使用 wlr-layer-shell 覆盖层运行，并通过 niri IPC 读取窗口的位置和开关状态。无法使用光标会话时，在桌面空白处晃动光标呼叫 Fufu 需要指针设备权限。 |
 | Hyprland | 使用 wlr-layer-shell 覆盖层和 Hyprland IPC 读取窗口位置、全局鼠标位置和全屏状态。桌面模式完整可用。 |
 | KDE Plasma 6 Wayland | 通过 KWin 脚本读取窗口位置和全局鼠标位置。脚本仅在 Fufu 运行期间启用。她会站在面板上方，桌面模式完整可用。 |
+| GNOME Wayland | 通过 Shell 扩展读取窗口位置和全局鼠标位置，并在 Xwayland 上运行。也可以用扩展呼唤或送走 Fufu。没有扩展时会以窗口模式打开。 |
 | X11 | 在带有合成器和 EWMH 窗口管理器的 X11 环境中可用。 |
 | 其他 Wayland | 支持 wlr-layer-shell 时，会在面板预留区域之外的桌面上运行。若有指针设备读取权限，可以在空白桌面上通过晃动鼠标呼唤 Fufu，但无法读取窗口位置和全局鼠标位置，因此她只会在底部活动。没有 wlr-layer-shell 时会以窗口模式打开。 |
 
 在 X11 上使用 Mesa 24.0.2 之前的软件 Vulkan 驱动 lavapipe 时，透明窗口可能无法显示，应用会自动切换到 OpenGL。这种情况下 Fedora 还需要 `mesa-libEGL` 和 `mesa-dri-drivers`。
+
+如果显卡驱动不支持透明窗口，Migu 会在普通窗口中打开。再次启动时，会在同一会话中添加一个窗口。要查看图形后端及其支持的透明度模式，请在首次启动时运行 `MIGU_TRACE=1 ./migu`。
 
 托盘图标显示在支持 StatusNotifierItem D-Bus 的面板或 Shell 中，例如 Noctalia 和 Waybar。即使没有托盘，程序也会继续运行。
 

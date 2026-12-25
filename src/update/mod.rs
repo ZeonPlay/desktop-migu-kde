@@ -37,15 +37,6 @@ const ASSET: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     ""
 };
 
-/// An AppImage is replaced by another one, not by the archive.
-fn asset() -> String {
-    #[cfg(target_os = "linux")]
-    if crate::appimage::path().is_some() {
-        return format!("Desktop-Migu-{}.AppImage", std::env::consts::ARCH);
-    }
-    ASSET.to_owned()
-}
-
 pub fn launch_count() -> usize {
     #[cfg(target_os = "linux")]
     let default = crate::desktop::launch_count();
@@ -138,10 +129,13 @@ impl Updates {
 
     pub fn check(&mut self, proxy: &Proxy) {
         self.start(proxy, Status::Checking, || {
-            let mut latest = release::check()?;
+            let installation = install::installation().ok();
+            let asset = installation.as_ref().map_or(ASSET, |(_, name)| *name);
+            let mut latest = release::check(asset)?;
             if let Some(release) = &mut latest
                 && release.package.is_some()
-                && !(signature::supported() && install::supported())
+                && !(signature::supported()
+                    && installation.is_some_and(|(path, _)| install::writable(&path)))
             {
                 release.package = None;
             }
