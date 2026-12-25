@@ -1297,6 +1297,8 @@ impl App {
             let home = if d.uses_window() {
                 let home = d.attributes(attributes.clone()).with_visible(!tutorial);
                 let home = el.create_window(home)?;
+                #[cfg(target_os = "macos")]
+                desktop::join_all_spaces(&home);
                 #[cfg(windows)]
                 desktop::brand(&home);
                 Some(home)
