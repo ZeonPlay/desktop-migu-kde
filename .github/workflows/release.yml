@@ -66,7 +66,7 @@ jobs:
           retention-days: 1
 
   build-linux:
-    name: Build Linux archive
+    name: Build Linux packages
     needs: build
     runs-on: ubuntu-22.04
     steps:
@@ -85,20 +85,41 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
+      - name: Prepare pinned AppImage tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL --retry 3 -o runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'CHECKSUMS'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          CHECKSUMS
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract >/dev/null
+
       - name: Package Linux
         env:
+          APPIMAGETOOL: ${{ runner.temp }}/squashfs-root/AppRun
+          APPIMAGE_RUNTIME: ${{ runner.temp }}/runtime-x86_64
           TAG: ${{ needs.build.outputs.tag }}
           MIGU_UPDATE_PUBLIC_KEY: ${{ vars.MIGU_UPDATE_PUBLIC_KEY }}
         run: |
-          MIGU_VERSION="${TAG#v}" tools/package-linux.sh
+          export MIGU_VERSION="${TAG#v}"
+          tools/package-linux.sh
+          tools/package-appimage.sh
+          test "$(dist/Desktop-Migu-x86_64.AppImage --appimage-extract-and-run --version)" = "Desktop Migu $TAG"
           tar -tzf dist/Desktop-Migu-Linux-x64.tar.gz >/dev/null
           tar -tzf dist/Desktop-Migu-Linux-x64.tar.gz | grep -q '^Desktop-Migu-Linux-x64/migu$'
 
-      - name: Upload Linux archive
+      - name: Upload Linux packages
         uses: actions/upload-artifact@v4
         with:
           name: linux-${{ needs.build.outputs.tag }}
-          path: dist/Desktop-Migu-Linux-x64.tar.gz
+          path: |
+            dist/Desktop-Migu-Linux-x64.tar.gz
+            dist/Desktop-Migu-x86_64.AppImage
           if-no-files-found: error
           retention-days: 1
 
@@ -115,7 +136,7 @@ jobs:
           name: release-${{ needs.build.outputs.tag }}
           path: dist
 
-      - name: Download Linux archive
+      - name: Download Linux packages
         uses: actions/download-artifact@v4
         with:
           name: linux-${{ needs.build.outputs.tag }}
@@ -139,7 +160,7 @@ jobs:
           test "$(awk '{ print $1 }' "$public")" = ssh-ed25519
           ssh-keygen -lf "$public" >/dev/null
           test "$(ssh-keygen -y -P '' -f "$key" | awk '{ print $1 " " $2 }')" = "$(cat "$public")"
-          for file in dist/Desktop-Migu-macOS-arm64.zip dist/Desktop-Migu-Windows-x64.zip dist/Desktop-Migu-Linux-x64.tar.gz; do
+          for file in dist/Desktop-Migu-macOS-arm64.zip dist/Desktop-Migu-Windows-x64.zip dist/Desktop-Migu-Linux-x64.tar.gz dist/Desktop-Migu-x86_64.AppImage; do
             ssh-keygen -Y sign -q -f "$key" -n "desktop-migu/$TAG/${file##*/}" "$file"
           done
 
@@ -151,6 +172,7 @@ jobs:
             dist/Desktop-Migu-macOS-arm64.zip.sig
             dist/Desktop-Migu-Windows-x64.zip.sig
             dist/Desktop-Migu-Linux-x64.tar.gz.sig
+            dist/Desktop-Migu-x86_64.AppImage.sig
           if-no-files-found: error
           retention-days: 1
 
@@ -170,7 +192,7 @@ jobs:
           name: release-${{ needs.build.outputs.tag }}
           path: dist
 
-      - name: Download Linux archive
+      - name: Download Linux packages
         uses: actions/download-artifact@v4
         with:
           name: linux-${{ needs.build.outputs.tag }}
@@ -191,12 +213,13 @@ jobs:
           set -eu
           unzip -t dist/Desktop-Migu-macOS-arm64.zip
           unzip -t dist/Desktop-Migu-Windows-x64.zip
+          test -s dist/Desktop-Migu-x86_64.AppImage
           tar -tzf dist/Desktop-Migu-Linux-x64.tar.gz >/dev/null
           if [ -n "$MIGU_UPDATE_PUBLIC_KEY" ]; then
             allowed="$RUNNER_TEMP/migu-update-allowed-signers"
             printf '%s\n' "$MIGU_UPDATE_PUBLIC_KEY" | awk 'NR == 1 && NF >= 2 { print "desktop-migu " $1 " " $2 }' > "$allowed"
             test "$(wc -l < "$allowed")" -eq 1
-            for file in dist/Desktop-Migu-macOS-arm64.zip dist/Desktop-Migu-Windows-x64.zip dist/Desktop-Migu-Linux-x64.tar.gz; do
+            for file in dist/Desktop-Migu-macOS-arm64.zip dist/Desktop-Migu-Windows-x64.zip dist/Desktop-Migu-Linux-x64.tar.gz dist/Desktop-Migu-x86_64.AppImage; do
               ssh-keygen -Y verify -f "$allowed" -I desktop-migu -n "desktop-migu/$TAG/${file##*/}" -s "$file.sig" < "$file"
             done
           fi
@@ -213,10 +236,11 @@ jobs:
           mac=dist/Desktop-Migu-macOS-arm64.zip
           windows=dist/Desktop-Migu-Windows-x64.zip
           linux=dist/Desktop-Migu-Linux-x64.tar.gz
-          archives=("$mac" "$windows" "$linux")
+          appimage=dist/Desktop-Migu-x86_64.AppImage
+          archives=("$mac" "$windows" "$linux" "$appimage")
           files=("${archives[@]}")
           if [ -n "$MIGU_UPDATE_PUBLIC_KEY" ]; then
-            files+=("$mac.sig" "$windows.sig" "$linux.sig")
+            files+=("$mac.sig" "$windows.sig" "$linux.sig" "$appimage.sig")
           fi
           if ! release=$(gh release view "$TAG" --json isDraft,isPrerelease,assets); then
             test "$EVENT" = push

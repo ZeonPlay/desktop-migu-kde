@@ -14,6 +14,8 @@
 
 Linux x64 では [最新リリース](https://github.com/mercen-lee/desktop-migu/releases/latest)から `Desktop-Migu-Linux-x64.tar.gz` をダウンロードして展開し、フォルダー内で `./migu` を実行してください。ファイルがない場合は[ソースからビルド](#ソースからビルドする)できます。必要なライブラリーとデスクトップごとの対応状況は [Fedora のインストール手順](#fedora-で実行する)をご覧ください。
 
+リリースに `Desktop-Migu-x86_64.AppImage` があれば、ファイル単体でも使えます。`chmod +x Desktop-Migu-x86_64.AppImage` で実行権限を付け、`./Desktop-Migu-x86_64.AppImage` を実行してください。FUSE がない場合は `--appimage-extract-and-run` を追加します。ログイン時の自動起動を有効にする前に保存場所を決めてください。インストーラー、入力デバイスのルール、GNOME 拡張機能は tar.gz に含まれています。
+
 最初はチュートリアルウィンドウが開きます。最後にふわを持ち上げると、デスクトップへ連れていけます。
 
 ### 更新する

@@ -76,10 +76,15 @@ fn path() -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-use desktop_entry as entry;
+fn entry(executable: &Path) -> Result<String> {
+    match crate::appimage::path(executable)? {
+        Some(image) => desktop_entry(&image, crate::appimage::extracted()),
+        None => desktop_entry(executable, false),
+    }
+}
 
 #[cfg(any(target_os = "linux", all(test, target_os = "macos")))]
-fn desktop_entry(executable: &Path) -> Result<String> {
+fn desktop_entry(executable: &Path, extracted: bool) -> Result<String> {
     let path = executable.to_str().context("Invalid executable path")?;
     anyhow::ensure!(
         !path.contains(['\n', '\r', '=']),
@@ -93,8 +98,13 @@ fn desktop_entry(executable: &Path) -> Result<String> {
         .replace('`', "\\`")
         .replace('%', "%%")
         .replace('\\', "\\\\");
+    let option = if extracted {
+        " --appimage-extract-and-run"
+    } else {
+        ""
+    };
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName={PRODUCT}\nExec=\"{command}\"\n"
+        "[Desktop Entry]\nType=Application\nName={PRODUCT}\nExec=\"{command}\"{option}\n"
     ))
 }
 
@@ -248,13 +258,15 @@ mod tests {
 
     #[test]
     fn desktop_entry_escapes_both_layers_like_the_installer() {
-        let text = desktop_entry(Path::new(r#"/tmp/100% "$cash"\bin"#)).unwrap();
+        let text = desktop_entry(Path::new(r#"/tmp/100% "$cash"\bin"#), false).unwrap();
         assert!(
             text.contains(r#"Exec="/tmp/100%% \\"\\$cash\\"\\\\bin""#),
             "{text}"
         );
+        let image = desktop_entry(Path::new("/tmp/My Migu.AppImage"), true).unwrap();
+        assert!(image.ends_with("Exec=\"/tmp/My Migu.AppImage\" --appimage-extract-and-run\n"));
         for path in ["/tmp/migu\nExec=other", "/tmp/dir\r/path", "/tmp/foo=bar"] {
-            assert!(desktop_entry(Path::new(path)).is_err());
+            assert!(desktop_entry(Path::new(path), false).is_err());
         }
     }
 }

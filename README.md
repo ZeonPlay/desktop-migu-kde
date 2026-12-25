@@ -14,6 +14,8 @@ Download the [Mac ZIP for Apple silicon](https://github.com/mercen-lee/desktop-m
 
 On Linux x64, look for `Desktop-Migu-Linux-x64.tar.gz` on the [latest release page](https://github.com/mercen-lee/desktop-migu/releases/latest). Extract it and run `./migu` from the extracted directory. If the archive is missing, [build from source](#build-from-source). The [Fedora guide](#running-on-fedora) covers dependencies and desktop support.
 
+For a single-file download, choose `Desktop-Migu-x86_64.AppImage` when available. Run `chmod +x Desktop-Migu-x86_64.AppImage`, then `./Desktop-Migu-x86_64.AppImage`. Without FUSE, add `--appimage-extract-and-run`. Keep the file in a permanent location before enabling start on login. The installer, input rules and GNOME extension are in the tar.gz archive.
+
 The tutorial opens on your first launch. Pick Migu up at the end to bring her onto your desktop.
 
 ### Updates

@@ -56,11 +56,12 @@ fn verify_with_key(archive: &Path, signature: &Path, namespace: &str, key: &str)
     Ok(())
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "requires OpenSSH with ssh-keygen -Y")]
     fn signed_bytes_are_bound_to_the_pinned_key_version_and_platform() {
         let dir = super::super::install::Staging::new(&std::env::temp_dir()).unwrap();
         let archive = dir.0.join("test.zip");

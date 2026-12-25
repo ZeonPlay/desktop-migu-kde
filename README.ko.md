@@ -15,6 +15,8 @@ Rust와 wgpu로 만든 하츠네 미쿠 비공식 팬 프로젝트입니다.
 
 Linux x64에서는 [최신 릴리스](https://github.com/mercen-lee/desktop-migu/releases/latest)에서 `Desktop-Migu-Linux-x64.tar.gz`를 받아 압축을 풀고 폴더 안에서 `./migu`를 실행하세요. 파일이 없다면 [소스에서 빌드](#소스에서-빌드하기)할 수 있습니다. 필요한 라이브러리와 데스크톱별 지원 범위는 [Fedora 설치 안내](#fedora에서-실행하기)를 참고하세요.
 
+파일 하나로 실행하려면 릴리스에 `Desktop-Migu-x86_64.AppImage`가 있을 때 이 파일을 받으세요. `chmod +x Desktop-Migu-x86_64.AppImage`로 실행 권한을 주고 `./Desktop-Migu-x86_64.AppImage`를 실행하세요. FUSE가 없으면 `--appimage-extract-and-run`을 붙이세요. 로그인 시 자동 실행을 켜기 전에 파일을 계속 사용할 위치로 옮겨 두세요. 설치 스크립트, 입력 장치 규칙, GNOME 확장 프로그램은 tar.gz에 들어 있습니다.
+
 처음에는 튜토리얼 창이 열립니다. 마지막에 밐빵이를 들어 올리면 바탕화면으로 데려올 수 있어요.
 
 ### 업데이트하기

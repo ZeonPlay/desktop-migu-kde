@@ -126,10 +126,13 @@ impl Updates {
 
     pub fn check(&mut self, proxy: &Proxy) {
         self.start(proxy, Status::Checking, || {
-            let mut latest = release::check()?;
+            let installation = install::installation().ok();
+            let asset = installation.as_ref().map_or(ASSET, |(_, name)| *name);
+            let mut latest = release::check(asset)?;
             if let Some(release) = &mut latest
                 && release.package.is_some()
-                && !(signature::supported() && install::supported())
+                && !(signature::supported()
+                    && installation.is_some_and(|(path, _)| install::writable(&path)))
             {
                 release.package = None;
             }

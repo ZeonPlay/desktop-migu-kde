@@ -11,7 +11,7 @@ export HOME="$temp/home"
 project="$temp/project"
 mkdir -p "$HOME" "$project/tools" "$project/packaging/linux" "$project/assets/icons" \
   "$project/assets/fonts" "$project/target/release" "$project/bin" "$project/gnome"
-cp "$root/tools/package-linux.sh" "$root/tools/install-linux.sh" \
+cp "$root/tools/package-appimage.sh" "$root/tools/package-linux.sh" "$root/tools/install-linux.sh" \
   "$root/tools/release-env.sh" "$root/tools/install-gnome.sh" "$project/tools/"
 cp -R "$root/gnome/migu@mercen.net" "$project/gnome/"
 cp "$root/packaging/linux/install.sh" "$root/packaging/linux/install-gnome.sh" \
@@ -45,6 +45,30 @@ fi
 rm -rf "$project/dist"
 tools/package-linux.sh
 test -s "$project/dist/Desktop-Migu-Linux-x64.tar.gz"
+
+# Validate the AppDir and pinned runtime arguments without downloading tools.
+cat > "$project/bin/appimagetool" <<'EOF'
+#!/bin/sh
+set -eu
+test "$ARCH" = x86_64
+test "$VERSION" = "$MIGU_VERSION"
+test "$1" = --no-appstream
+test "$2" = --runtime-file
+test "$3" = "$APPIMAGE_RUNTIME"
+test -x "$4/AppRun"
+test -x "$4/usr/bin/migu"
+APPDIR="$4" "$4/AppRun" --version
+test -z "$(find "$4" -type l -print)"
+test -s "$4/.DirIcon"
+test -s "$4/net.mercen.migu.desktop"
+test -s "$4/usr/share/licenses/migu/LICENSE"
+cp "$4/usr/bin/migu" "$5"
+EOF
+chmod +x "$project/bin/appimagetool"
+unset CARGO_BUILD_TARGET
+APPIMAGE_RUNTIME="$temp/runtime file" tools/package-appimage.sh
+test -x dist/Desktop-Migu-x86_64.AppImage
+cmp dist/Desktop-Migu-x86_64.AppImage target/release/migu
 
 dollar='$'
 quote='"'

@@ -11,7 +11,11 @@ use std::{
 #[cfg(target_os = "macos")]
 const BINARY: &str = "Contents/MacOS/migu";
 
-fn installation() -> Result<PathBuf> {
+#[cfg(target_os = "linux")]
+const APPIMAGE: &str = "Desktop-Migu-x86_64.AppImage";
+
+/// The path to replace and the specific signed asset for that installation.
+pub(super) fn installation() -> Result<(PathBuf, &'static str)> {
     let exe = env::current_exe()?;
     #[cfg(unix)]
     let exe = exe.canonicalize()?;
@@ -28,20 +32,26 @@ fn installation() -> Result<PathBuf> {
                 .any(|c| c.as_os_str() == "AppTranslocation"),
             "Move the app to a writable directory first"
         );
-        Ok(bundle.to_owned())
+        Ok((bundle.to_owned(), ASSET))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        ensure!(
-            !cfg!(debug_assertions) && env::var_os("APPIMAGE").is_none(),
-            "Not a standalone release"
-        );
+        ensure!(!cfg!(debug_assertions), "Development build");
+        #[cfg(target_os = "linux")]
+        if let Some(image) = crate::appimage::path(&exe)? {
+            ensure!(
+                cfg!(target_arch = "x86_64"),
+                "No AppImage for this architecture"
+            );
+            check_binary(&image)?;
+            return Ok((image, APPIMAGE));
+        }
         let parent = exe.parent().context("Missing installation directory")?;
         ensure!(
             !parent.ends_with("target/release") && !parent.ends_with("target/debug"),
             "Development build"
         );
-        Ok(exe)
+        Ok((exe, ASSET))
     }
 }
 
@@ -68,12 +78,10 @@ impl Drop for Staging {
     }
 }
 
-pub(super) fn supported() -> bool {
-    // A removable or system-managed install may be read-only. Never request
-    // elevated privileges or silently install a second copy elsewhere.
-    installation()
-        .and_then(|path| Staging::new(path.parent().context("Missing parent")?))
-        .is_ok()
+pub(super) fn writable(path: &Path) -> bool {
+    // A removable or system-managed install may be read-only.
+    path.parent()
+        .is_some_and(|parent| Staging::new(parent).is_ok())
 }
 
 pub(super) struct Prepared {
@@ -84,12 +92,32 @@ pub(super) struct Prepared {
 
 impl Prepared {
     pub(super) fn download(release: &Release) -> Result<Self> {
-        let target = installation()?;
+        let (target, asset) = installation()?;
         let staging = Staging::new(target.parent().context("Missing parent")?)?;
-        let archive = staging.0.join(ASSET);
+        let archive = staging.0.join(asset);
         release.download(&archive)?;
+        #[cfg(target_os = "linux")]
+        if asset == APPIMAGE {
+            return Self::image(staging, target, archive);
+        }
         let candidate = extract(&archive, &staging.0, release.version)?;
         fs::remove_file(archive)?;
+        Ok(Self {
+            staging,
+            target,
+            candidate,
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn image(staging: Staging, target: PathBuf, candidate: PathBuf) -> Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        // The signed image is itself the executable. Retain regular mode bits
+        // from the installed file before handing it to the usual atomic swap.
+        crate::appimage::check(&candidate)?;
+        let mode = target.symlink_metadata()?.permissions().mode() & 0o777;
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(mode))?;
+        check_binary(&candidate)?;
         Ok(Self {
             staging,
             target,
@@ -219,6 +247,10 @@ impl Prepared {
         command
             .env(COUNT, count.to_string())
             .env_remove("MIGU_RETURNING");
+        #[cfg(target_os = "linux")]
+        if self.candidate.file_name() == Some(APPIMAGE.as_ref()) && crate::appimage::extracted() {
+            command.arg("--appimage-extract-and-run");
+        }
         if env::args_os().any(|arg| arg == "--windowed") {
             command.arg("--windowed");
         }
@@ -316,6 +348,56 @@ mod tests {
             candidate,
         };
         (root, prepared)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_appimage_preserves_its_name_mode_and_group_and_can_roll_back() {
+        use std::os::unix::fs::PermissionsExt;
+        let (
+            _root,
+            Prepared {
+                staging,
+                target,
+                candidate,
+            },
+        ) = fixture();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o750)).unwrap();
+        // A type 2 header without the rest of the executable fails at launch.
+        let bad_image = b"\x7fELF\x02\x01\x01\x00AI\x02";
+        fs::write(&candidate, bad_image).unwrap();
+        let prepared = Prepared::image(staging, target.clone(), candidate).unwrap();
+        let restart = prepared.activate(3).unwrap();
+        assert_eq!(restart.command.get_program(), target);
+        assert!(
+            restart
+                .command
+                .get_envs()
+                .any(|(k, v)| k == COUNT && v == Some("3".as_ref()))
+        );
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(fs::read(&target).unwrap(), bad_image);
+        assert!(restart.launch().is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_tarball_cannot_replace_an_appimage() {
+        let (
+            _root,
+            Prepared {
+                staging,
+                target,
+                candidate,
+            },
+        ) = fixture();
+        fs::write(&candidate, "not an AppImage").unwrap();
+        assert!(Prepared::image(staging, target.clone(), candidate).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "original");
     }
 
     #[test]

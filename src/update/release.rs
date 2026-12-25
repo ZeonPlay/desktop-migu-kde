@@ -18,6 +18,7 @@ pub(super) struct Release {
 
 #[derive(Clone, Debug)]
 pub(super) struct Package {
+    name: String,
     archive: Asset,
     signature: Asset,
     namespace: String,
@@ -36,6 +37,10 @@ impl Release {
             .package
             .as_ref()
             .context("No signed update available")?;
+        ensure!(
+            archive.file_name() == Some(package.name.as_ref()),
+            "Installation type changed since the update check"
+        );
         let signature = archive.with_file_name("release.sig");
         package.signature.download(&signature)?;
         package.archive.download(archive)?;
@@ -86,7 +91,7 @@ impl Asset {
     }
 }
 
-pub(super) fn check() -> Result<Option<Release>> {
+pub(super) fn check(asset_name: &str) -> Result<Option<Release>> {
     let output = super::system("curl")
         .args([
             "-q",
@@ -120,7 +125,7 @@ pub(super) fn check() -> Result<Option<Release>> {
         output.stdout.len() <= MAX_METADATA,
         "release metadata was too large"
     );
-    parse(&output.stdout, super::ASSET, super::VERSION)
+    parse(&output.stdout, asset_name, super::VERSION)
 }
 
 fn parse(input: &[u8], asset_name: &str, current: &str) -> Result<Option<Release>> {
@@ -147,6 +152,7 @@ fn parse(input: &[u8], asset_name: &str, current: &str) -> Result<Option<Release
     let archive = find(assets, tag, asset_name, MAX_ASSET)?;
     let signature = find(assets, tag, &format!("{asset_name}.sig"), MAX_SIGNATURE)?;
     let package = archive.zip(signature).map(|(archive, signature)| Package {
+        name: asset_name.to_owned(),
         archive,
         signature,
         namespace: format!("desktop-migu/{tag}/{asset_name}"),
@@ -300,6 +306,31 @@ mod tests {
         data["assets"][1]["size"] = Value::from(37);
         data["assets"][1]["browser_download_url"] = Value::from("https://example.com/update.sig");
         assert!(parse_release(&data).is_err());
+    }
+
+    #[test]
+    fn appimage_and_tarball_use_separate_signed_assets() {
+        let tag = "v1.1.0";
+        let digest = format!("sha256:{}", "1".repeat(64));
+        let image = "Desktop-Migu-x86_64.AppImage";
+        let archive = "Desktop-Migu-Linux-x64.tar.gz";
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "draft": false, "prerelease": false, "tag_name": tag,
+            "assets": [asset(tag, image, &digest), asset(tag, archive, &digest),
+                       asset(tag, &format!("{image}.sig"), &digest),
+                       asset(tag, &format!("{archive}.sig"), &digest)],
+        }))
+        .unwrap();
+        for (name, other) in [(image, archive), (archive, image)] {
+            let release = parse(&bytes, name, "1.0.0").unwrap().unwrap();
+            let package = release.package.as_ref().unwrap();
+            assert_eq!(package.namespace, format!("desktop-migu/{tag}/{name}"));
+            assert_eq!(
+                package.signature.url,
+                format!("{DOWNLOAD_ROOT}/{tag}/{name}.sig")
+            );
+            assert!(release.download(Path::new(other)).is_err());
+        }
     }
 
     #[test]

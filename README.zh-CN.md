@@ -15,6 +15,8 @@
 
 在 Linux x64 上，从[最新发行版](https://github.com/mercen-lee/desktop-migu/releases/latest)下载并解压 `Desktop-Migu-Linux-x64.tar.gz`，然后在解压后的目录中运行 `./migu`。如果找不到该文件，可以[从源码构建](#从源码构建)。所需的库和各桌面环境的支持情况请参阅 [Fedora 安装说明](#在-fedora-上运行)。
 
+如果发行版中有 `Desktop-Migu-x86_64.AppImage`，也可以直接下载这一个文件。运行 `chmod +x Desktop-Migu-x86_64.AppImage` 授予执行权限，然后运行 `./Desktop-Migu-x86_64.AppImage`。没有 FUSE 时，请添加 `--appimage-extract-and-run` 参数。启用登录时自动启动之前，请将文件移到固定位置。安装脚本、输入设备规则和 GNOME 扩展包含在 tar.gz 压缩包中。
+
 首次运行会打开教程窗口。最后把 Fufu 抱起来，就能把她带到桌面上。
 
 ### 更新
