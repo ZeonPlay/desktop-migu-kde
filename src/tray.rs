@@ -222,6 +222,9 @@ mod native {
                 };
                 let _ = proxy.send_event(command);
             })));
+            // Menu commands have a separate handler. Leaving raw icon events
+            // unhandled queues every mouse movement for the life of the app.
+            tray_icon::TrayIconEvent::set_event_handler(Some(|_| {}));
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu.clone()))
                 .with_tooltip(PRODUCT);

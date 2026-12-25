@@ -376,20 +376,43 @@ pub fn brand(window: &Window) {
     let Ok(RawWindowHandle::Win32(handle)) = window.window_handle().map(|h| h.as_raw()) else {
         return;
     };
-    // The class keeps the icon as long as the process lives.
-    unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        let icon = LoadImageW(
-            module,
-            std::ptr::without_provenance(1),
-            IMAGE_ICON,
-            64,
-            64,
-            0,
-        );
-        if !icon.is_null() {
-            SetClassLongPtrW(handle.hwnd.get() as Hwnd, GCLP_HICON, icon as isize);
-        }
+    let icon = class_icon();
+    if icon != 0 {
+        // SAFETY: the winit window is alive and the class icon lasts for the process.
+        unsafe { SetClassLongPtrW(handle.hwnd.get() as Hwnd, GCLP_HICON, icon) };
+    }
+}
+
+fn class_icon() -> isize {
+    // Every pet shares the same window class. Loading a private icon per
+    // window would leave the previous class icon without an owner.
+    static ICON: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
+    let mut icon = ICON.lock().unwrap();
+    if *icon == 0 {
+        // Retry on the next window if loading failed. Resource 1 is the
+        // embedded application icon, also used by the per-window icon.
+        *icon = unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            LoadImageW(
+                module,
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                64,
+                64,
+                0,
+            ) as isize
+        };
+    }
+    *icon
+}
+
+#[cfg(test)]
+#[test]
+fn additional_windows_reuse_the_class_icon() {
+    let first = class_icon();
+    assert_ne!(first, 0);
+    for _ in 0..64 {
+        assert_eq!(class_icon(), first);
     }
 }
 
