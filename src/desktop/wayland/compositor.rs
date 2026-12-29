@@ -166,19 +166,27 @@ impl Compositor {
         }
     }
 
-    /// The named output for an explicit layer-shell binding.
+    /// The named output as it is now.
     pub fn output(&self, name: &str) -> Option<Output> {
         match self {
             Self::Kwin(kwin) => kwin.output(name),
-            Self::Socket { output, .. } if output.name == name => Some(output.clone()),
             Self::Socket { .. } | Self::Other => None,
         }
     }
 
-    /// The output containing KWin's latest global cursor position.
-    pub fn cursor_output(&self) -> Option<Output> {
+    /// The output under a point that has left `from`. Only KWin reports
+    /// windows and the pointer for every output.
+    pub fn crossing(&self, from: &str, point: Vec2) -> Option<Output> {
         match self {
-            Self::Kwin(kwin) => kwin.cursor_output(),
+            Self::Kwin(kwin) => kwin.crossing(from, point),
+            Self::Socket { .. } | Self::Other => None,
+        }
+    }
+
+    /// The output beside `from` on the way to a point, and its side.
+    pub fn neighbour(&self, from: &str, point: Vec2) -> Option<(f32, Output)> {
+        match self {
+            Self::Kwin(kwin) => kwin.neighbour(from, point),
             Self::Socket { .. } | Self::Other => None,
         }
     }

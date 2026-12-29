@@ -75,6 +75,9 @@ enum PaneTarget {
     Window(Arc<Window>),
     #[cfg(target_os = "linux")]
     Layer(Rc<RefCell<desktop::wayland::Layer>>),
+    /// The overlay it keeps on the next monitor.
+    #[cfg(target_os = "linux")]
+    Side(Rc<RefCell<desktop::wayland::Layer>>),
 }
 impl PaneTarget {
     fn size(&self) -> PhysicalSize<u32> {
@@ -85,6 +88,11 @@ impl PaneTarget {
                 let (width, height) = layer.borrow().physical_size();
                 PhysicalSize::new(width, height)
             }
+            #[cfg(target_os = "linux")]
+            Self::Side(layer) => {
+                let ((width, height), _) = layer.borrow().side_size();
+                PhysicalSize::new(width, height)
+            }
         }
     }
     fn scale_factor(&self) -> f64 {
@@ -92,13 +100,17 @@ impl PaneTarget {
             Self::Window(window) => window.scale_factor(),
             #[cfg(target_os = "linux")]
             Self::Layer(layer) => layer.borrow().dpi(),
+            #[cfg(target_os = "linux")]
+            Self::Side(layer) => layer.borrow().side_size().1,
         }
     }
     fn create_surface(&self, instance: &wgpu::Instance) -> Result<wgpu::Surface<'static>> {
         match self {
             Self::Window(window) => Ok(instance.create_surface(window.clone())?),
             #[cfg(target_os = "linux")]
-            Self::Layer(layer) => desktop::wayland::create_wgpu_surface(instance, layer),
+            Self::Layer(layer) => desktop::wayland::create_wgpu_surface(instance, layer, false),
+            #[cfg(target_os = "linux")]
+            Self::Side(layer) => desktop::wayland::create_wgpu_surface(instance, layer, true),
         }
     }
     fn request_redraw(&self) {
@@ -121,21 +133,21 @@ impl PaneTarget {
         match self {
             Self::Window(window) => Some(window.id()),
             #[cfg(target_os = "linux")]
-            Self::Layer(_) => None,
+            Self::Layer(_) | Self::Side(_) => None,
         }
     }
     fn winit_window(&self) -> Option<&Arc<Window>> {
         match self {
             Self::Window(window) => Some(window),
             #[cfg(target_os = "linux")]
-            Self::Layer(_) => None,
+            Self::Layer(_) | Self::Side(_) => None,
         }
     }
     fn is_layer(&self) -> bool {
         match self {
             Self::Window(_) => false,
             #[cfg(target_os = "linux")]
-            Self::Layer(_) => true,
+            Self::Layer(_) | Self::Side(_) => true,
         }
     }
 }
@@ -317,9 +329,26 @@ struct Leaving {
 // Both windows show her at the same place for a moment, so she never blinks
 // while the system puts the new one on screen.
 const OVERLAP: f32 = 0.12;
+// Room for all of her past the edge of a monitor, in units of her world.
+#[cfg(target_os = "linux")]
+const SPILL: f32 = 3.;
+
+/// The part of her that shows on the next monitor, on an overlay of its own.
+#[cfg(target_os = "linux")]
+struct Side {
+    pane: Pane,
+    // When it was last of use.
+    used: Instant,
+    blank: bool,
+}
 
 struct Stage {
     pane: Pane,
+    #[cfg(target_os = "linux")]
+    side: Option<Side>,
+    // Overlays that are no longer of use, in step with those of the layer.
+    #[cfg(target_os = "linux")]
+    retired: Vec<Pane>,
     desktop: Option<Desktop>,
     // Her transparent desktop window, hidden while the tutorial is open.
     waiting: Option<(Pane, Desktop)>,
@@ -345,15 +374,12 @@ struct Stage {
     // She last moved with a window or the hand between two drawings.
     slid: Option<Instant>,
     shown: [Vec2; 4],
+    // Something other than her movement calls for a new picture.
+    redraw: bool,
     // Fields drop in order. The graphics driver still talks to the overlay's
     // Wayland connection while it shuts down, so that has to go last.
     #[cfg(target_os = "linux")]
-    layer: Option<Rc<RefCell<desktop::wayland::Layer>>>,
-    // A Wayland button release is delivered to the surface of the press.
-    #[cfg(target_os = "linux")]
-    grab: Option<Pane>,
-    #[cfg(target_os = "linux")]
-    failed_output: Option<String>,
+    _layer: Option<Rc<RefCell<desktop::wayland::Layer>>>,
 }
 impl Stage {
     /// On the desktop, `lesson` is the ordinary window for the tutorial.
@@ -524,6 +550,10 @@ impl Stage {
         let start = Instant::now();
         Ok(Self {
             pane,
+            #[cfg(target_os = "linux")]
+            side: None,
+            #[cfg(target_os = "linux")]
+            retired: Vec::new(),
             desktop,
             waiting,
             leaving: None,
@@ -545,12 +575,9 @@ impl Stage {
             retry_audio: start,
             slid: None,
             shown: [Vec2::ZERO; 4],
+            redraw: false,
             #[cfg(target_os = "linux")]
-            layer,
-            #[cfg(target_os = "linux")]
-            grab: None,
-            #[cfg(target_os = "linux")]
-            failed_output: None,
+            _layer: layer,
         })
     }
     fn resize(&mut self) {
@@ -628,7 +655,13 @@ impl Stage {
             .winit_window()
             .and_then(|lesson| desktop.locate(lesson, self.view.screen(hand)))
             .or_else(|| desktop.cursor_position());
-        let at = at.map(|p| desktop.follow(window, now, p, true).unwrap_or(p));
+        // A Wayland overlay needs a new surface for that. It follows the hand
+        // on the next update.
+        let at = at.map(|p| {
+            window
+                .and_then(|window| desktop.follow(Some(window), now, p, true))
+                .unwrap_or(p)
+        });
         home.set_visible(true);
         // An X11 window manager ignores the level of a window it has not seen.
         #[cfg(target_os = "linux")]
@@ -788,7 +821,12 @@ impl Stage {
         } else if self.pet.brain.act == brain::Action::Hang {
             desktop.cursor_position()
         } else {
-            desktop.cursor()
+            desktop.cursor().or_else(|| {
+                // She can be called from any screen she could run to.
+                desktop
+                    .cursor_position()
+                    .filter(|&pos| desktop.doorway(pos).is_some())
+            })
         };
         let hit = cursor
             .is_some_and(|pos| desktop::on_pet(&self.pet.drawing, &self.rig, self.view.world(pos)));
@@ -837,24 +875,6 @@ impl Stage {
             desktop.scan(now, false);
             return Ok(());
         }
-        #[cfg(target_os = "linux")]
-        if let Some(Pane {
-            target: PaneTarget::Layer(layer),
-            ..
-        }) = &self.grab
-        {
-            let released = layer
-                .borrow_mut()
-                .poll()
-                .iter()
-                .any(|e| matches!(e, desktop::Event::Button(false) | desktop::Event::Closed));
-            if released || self.fullscreen() {
-                self.grab = None;
-                if let Some(desktop) = &mut self.desktop {
-                    desktop.end_handover();
-                }
-            }
-        }
         let events = self.desktop.as_mut().map(Desktop::poll).unwrap_or_default();
         for event in events {
             match event {
@@ -871,25 +891,32 @@ impl Stage {
                 }
                 desktop::Event::PointerLeft => {
                     let t = self.start.elapsed().as_secs_f32();
+                    // A swing too fast for her shakes her off. But the edge
+                    // of the screen holds her body back, and there the cursor
+                    // may slip away on its way to the next monitor.
+                    let reach = 1.2 * self.view.scale;
+                    let near = |d: &Desktop, p: Vec2| {
+                        [Vec2::ZERO, Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y]
+                            .iter()
+                            .any(|&way| d.beyond(p + way * reach))
+                    };
+                    let holds = |d: &Desktop| {
+                        d.has_global_cursor()
+                            && (self.pet.brain.act != brain::Action::Hang
+                                || d.cursor_position().is_some_and(|p| near(d, p)))
+                    };
                     if !self
                         .desktop
                         .as_ref()
-                        .is_some_and(|d| d.pressed || d.carried)
+                        .is_some_and(|d| d.pressed || d.carried || holds(d))
                     {
                         self.touch.cancel(&mut self.pet, t);
                     }
                 }
                 desktop::Event::Button(pressed) => {
-                    #[cfg(target_os = "linux")]
-                    if !pressed && self.desktop.as_ref().is_some_and(|d| !d.carried) {
-                        self.follow_layer(now);
-                        // This release may have arrived in the same batch as
-                        // the motion that crossed the output boundary.
-                        if self.grab.take().is_some()
-                            && let Some(desktop) = &mut self.desktop
-                        {
-                            desktop.end_handover();
-                        }
+                    // As with a window, a quick drag can end past the seam.
+                    if !pressed && self.pet.brain.act == brain::Action::Hold {
+                        self.update_windows(now)?;
                     }
                     let t = self.start.elapsed().as_secs_f32();
                     self.overlay_button(pressed, t);
@@ -906,7 +933,13 @@ impl Stage {
         if self.desktop.as_ref().is_none_or(|d| d.carried) {
             return;
         }
-        if pressed && let Some(pos) = self.desktop.as_ref().and_then(Desktop::cursor) {
+        // She can be picked up by the part of her on the next monitor.
+        if pressed
+            && let Some(pos) = self.desktop.as_ref().and_then(|d| {
+                d.cursor()
+                    .or_else(|| d.cursor_position().filter(|&p| d.beyond(p)))
+            })
+        {
             self.move_pointer(pos, t);
         }
         if let Some(desktop) = &mut self.desktop {
@@ -914,74 +947,294 @@ impl Stage {
         }
         self.pet.button(&self.rig, pressed, t);
     }
-    // Layer-shell binds an overlay to one output. Prepare the new surface
-    // before changing the active desktop so a failed move leaves it usable.
+    /// How far she may reach over to the monitors beside hers.
     #[cfg(target_os = "linux")]
-    fn move_layer(&mut self, name: &str, now: Instant) -> Result<()> {
-        let next = desktop::wayland::Layer::on_output(name)?;
-        let hand = next.cursor().context("KWin lost the pointer")?;
-        let next = Rc::new(RefCell::new(next));
-        let target = PaneTarget::Layer(next.clone());
-        let surface = target.create_surface(&self.instance)?;
-        let pane = Pane::new(target, surface, &self.adapter, &self.renderer.d, true)?;
-        anyhow::ensure!(
-            pane.config.format == self.pane.config.format,
-            "Different output format"
-        );
-        let desktop = self.desktop.as_mut().context("Missing desktop")?;
-        let ratio = pane.dpi() / self.pane.dpi();
-        if desktop.pressed && !desktop.carried {
-            // Keep the implicit grab mapped, but remove all paint and input
-            // on the old screen. Additional crossings keep the same grab.
-            let frame = self.pane.surface.get_current_texture()?;
-            let target = frame.texture.create_view(&Default::default());
-            let mut enc = self.renderer.d.create_command_encoder(&Default::default());
+    fn open_edges(&mut self, dt: f32) {
+        let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) else {
+            return;
+        };
+        let layer = layer.borrow();
+        let (lo, hi) = self.pet.drawing.bounds();
+        let height = self.view.screen((lo + hi) * 0.5).y;
+        let brain = &mut self.pet.brain;
+        // On her own she keeps off a seam where the other monitor is too high
+        // or too low, since part of her would be missing.
+        let guided =
+            brain.chase_active || matches!(brain.act, brain::Action::Hold | brain::Action::Hang);
+        for (i, side) in [-1., 1.].into_iter().enumerate() {
+            let over = if side > 0. { hi.x } else { -lo.x } - brain.limits.x;
+            brain.open[i] = match layer.beside(side, height) {
+                Some((_, level)) if guided || level => SPILL,
+                // Draw her back in, rather than have her jump.
+                _ => (brain.open[i].min(over) - 3. * dt).max(0.),
+            };
+        }
+    }
+    /// Have an overlay ready on this monitor. If that fails, she stays here.
+    #[cfg(target_os = "linux")]
+    fn open_side(&mut self, output: &desktop::wayland::compositor::Output, now: Instant) -> bool {
+        let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) else {
+            return false;
+        };
+        if self.side.is_some() && layer.borrow().has_side(output) {
+            return true;
+        }
+        self.close_side();
+        let open = || {
+            layer.borrow_mut().open_side(output)?;
+            let target = PaneTarget::Side(layer.clone());
+            let surface = target.create_surface(&self.instance)?;
+            let pane = Pane::new(target, surface, &self.adapter, &self.renderer.d, true)?;
+            anyhow::ensure!(
+                pane.config.format == self.pane.config.format,
+                "The other monitor needs a different format"
+            );
+            Ok(pane)
+        };
+        match open() {
+            Ok(pane) => {
+                self.side = Some(Side {
+                    pane,
+                    used: now,
+                    blank: false,
+                });
+                self.redraw = true;
+                true
+            }
+            Err(error) => {
+                eprintln!("Could not reach {}: {error:#}", output.name);
+                let mut layer = layer.borrow_mut();
+                layer.refuse(output);
+                // Nothing draws on it, so it can go at once.
+                let index = self.retired.len();
+                layer.close_side();
+                if layer.retired() > index {
+                    layer.forget(index);
+                }
+                false
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn close_side(&mut self) {
+        let Some(mut side) = self.side.take() else {
+            return;
+        };
+        if !side.blank {
+            self.paint_side(&mut side.pane, None);
+        }
+        if let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) {
+            layer.borrow_mut().close_side();
+        }
+        self.retired.push(side.pane);
+        self.renderer.detail = 0.;
+    }
+    /// Drop the overlays given up, except one that still has to hear the
+    /// button being let go.
+    #[cfg(target_os = "linux")]
+    fn sweep(&mut self) {
+        if self.retired.is_empty() {
+            return;
+        }
+        let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) else {
+            return;
+        };
+        let mut layer = layer.borrow_mut();
+        let keep = layer.grabbed();
+        for index in (0..self.retired.len()).rev() {
+            if Some(index) != keep {
+                self.retired.remove(index);
+                layer.forget(index);
+            }
+        }
+    }
+    /// Show her on another overlay, or nothing. Returns false if it is gone.
+    #[cfg(target_os = "linux")]
+    fn paint_side(&mut self, pane: &mut Pane, view: Option<&View>) -> bool {
+        let frame = match pane.surface.get_current_texture() {
+            Ok(frame) => frame,
+            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                self.redraw = true;
+                return Pane::configure(&pane.surface, &self.renderer.d, &pane.config).is_ok();
+            }
+            Err(wgpu::SurfaceError::Timeout) => {
+                self.redraw = true;
+                return true;
+            }
+            Err(_) => return false,
+        };
+        let target = frame.texture.create_view(&Default::default());
+        let mut enc = self.renderer.d.create_command_encoder(&Default::default());
+        if let Some(view) = view {
+            self.renderer
+                .paint(&mut enc, &target, view, &self.pet.drawing);
+        } else {
             render::pass(
                 &mut enc,
                 &target,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
             );
-            self.renderer.submit(enc);
-            frame.present();
-            desktop.set_pointer_region(None);
-            self.grab = Some(std::mem::replace(&mut self.pane, pane));
-        } else {
-            self.pane = pane;
         }
-        desktop.switch_layer(next.clone(), now);
-        self.layer = Some(next);
-        // update_windows scans the new output and handles fullscreen changes.
-        self.reframe(ratio, Some(hand));
-        self.next = self.last;
-        Ok(())
+        self.renderer.submit(enc);
+        frame.present();
+        true
     }
-
+    /// Keep an overlay on the monitor she is reaching over to.
     #[cfg(target_os = "linux")]
-    fn follow_layer(&mut self, now: Instant) {
-        let Some(target) = self
-            .layer
-            .as_ref()
-            .filter(|_| {
-                self.desktop.is_some()
-                    && !self.fullscreen()
-                    && matches!(
-                        self.pet.brain.act,
-                        brain::Action::Hold | brain::Action::Hang
-                    )
-            })
-            .and_then(|layer| layer.borrow().crossing())
-        else {
-            self.failed_output = None;
+    fn mind_side(&mut self, now: Instant) {
+        let Some(layer) = self.desktop.as_ref().and_then(Desktop::layer) else {
             return;
         };
-        if self.failed_output.as_ref() != Some(&target)
-            && let Err(error) = self.move_layer(&target, now)
+        if self.fullscreen() {
+            self.close_side();
+            return;
+        }
+        let (lo, hi) = self.pet.drawing.bounds();
+        let height = self.view.screen((lo + hi) * 0.5).y;
+        let (side, over) = if hi.x > -lo.x {
+            (1., hi.x)
+        } else {
+            (-1., -lo.x)
+        };
+        let brain = &self.pet.brain;
+        // Open it a little early. That takes a few milliseconds.
+        let near = brain.opens(side) && over > brain.limits.x - 0.7;
+        let output = near
+            .then(|| layer.borrow().beside(side, height))
+            .flatten()
+            .map(|(output, _)| output);
+        if let Some(output) = output {
+            if self.open_side(&output, now)
+                && let Some(side) = &mut self.side
+            {
+                side.used = now;
+            }
+        } else if !self.desktop.as_ref().is_some_and(|d| d.pressed)
+            && self
+                .side
+                .as_ref()
+                .is_some_and(|side| now.duration_since(side.used) > Duration::from_millis(1500))
         {
-            eprintln!("Could not move to {target}: {error:#}");
-            self.failed_output = Some(target);
+            self.close_side();
         }
     }
-
+    /// Draw the part of her that is on the next monitor.
+    #[cfg(target_os = "linux")]
+    fn draw_side(&mut self) {
+        let Some(mut side) = self.side.take() else {
+            return;
+        };
+        let view = self.desktop.as_ref().and_then(|desktop| {
+            let view = desktop.layer()?.borrow().side_view(&self.view)?;
+            let (lo, hi) = self.pet.drawing.bounds();
+            // Leave room for the ink and the doodles around her.
+            let (a, b) = (view.screen(lo).x, view.screen(hi).x);
+            let pad = 0.6 * view.scale;
+            (b + pad > 0.
+                && a - pad < view.size[0] as f32
+                && !desktop.busy_beside(&self.view, &view))
+            .then_some(View {
+                size: side.pane.size(),
+                ..view
+            })
+        });
+        self.renderer.detail = view
+            .as_ref()
+            .map_or(0., |view| view.scale.max(self.view.scale));
+        if (view.is_some() || !side.blank) && !self.paint_side(&mut side.pane, view.as_ref()) {
+            // Never mind that part of her. It is opened again when needed.
+            self.side = Some(side);
+            self.close_side();
+            return;
+        }
+        side.blank = view.is_none();
+        self.side = Some(side);
+    }
+    /// Go on from the next monitor once her hand, her seat or her feet have
+    /// passed the seam. Nothing moves on screen.
+    #[cfg(target_os = "linux")]
+    fn cross_seam(&mut self, now: Instant) -> bool {
+        let Some(desktop) = &self.desktop else {
+            return false;
+        };
+        let Some(layer) = desktop.layer().filter(|_| !desktop.fullscreen) else {
+            return false;
+        };
+        if self.pet.brain.chase_active
+            && let Some(pos) = desktop.cursor_position()
+            && desktop.doorway(pos).is_some()
+        {
+            self.pet.brain.run_on(2.);
+        }
+        let brain = &self.pet.brain;
+        let held = matches!(brain.act, brain::Action::Hold | brain::Action::Hang);
+        let (point, anchor) = if held {
+            if !self.touch.accepts_mouse(self.start.elapsed().as_secs_f32()) {
+                return false;
+            }
+            let Some(point) = desktop.cursor_position().zip(brain.pointer) else {
+                return false;
+            };
+            point
+        } else {
+            let feet = Vec2::new(brain.x, brain.y);
+            let at = desktop.contact(brain, &self.view);
+            (at.unwrap_or_else(|| self.view.screen(feet)), feet)
+        };
+        let output = {
+            let layer = layer.borrow();
+            layer.destination(point).or_else(|| {
+                // The floor there can be higher or lower than here.
+                let side = if anchor.x > 0. { 1. } else { -1. };
+                let past = !held && anchor.x.abs() > brain.limits.x && brain.opens(side);
+                past.then(|| layer.beside(side, point.y))
+                    .flatten()
+                    .map(|(output, _)| output)
+            })
+        };
+        let Some(output) = output else {
+            return false;
+        };
+        if !self.open_side(&output, now) {
+            return false;
+        }
+        let (Some(desktop), Some(side)) = (&mut self.desktop, &mut self.side) else {
+            return false;
+        };
+        let density = desktop.pixels_per_unit();
+        let Some(at) = layer.borrow_mut().swap(point) else {
+            return false;
+        };
+        std::mem::swap(&mut self.pane, &mut side.pane);
+        std::mem::swap(&mut self.pane.target, &mut side.pane.target);
+        side.used = now;
+        side.blank = false;
+        desktop.look_again(now);
+        if held {
+            desktop.carried = desktop.pressed;
+        }
+        let ratio = desktop.pixels_per_unit() / density;
+        let (view, limits) = stage(&self.pane, Some(desktop), None, self.settings.zoom());
+        let ratio = self.view.scale * ratio / view.scale;
+        self.pet.carry_over(view.world(at) - anchor);
+        self.pet.brain.limits = limits;
+        self.view = view;
+        // Whatever she reached over from is beside her now.
+        self.pet.brain.open = [SPILL; 2];
+        self.open_edges(0.);
+        if let Some(desktop) = &mut self.desktop {
+            desktop.scan(now, true);
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, ratio);
+        }
+        self.pet.brain.run_on(11.);
+        self.pet.brain.find_floor();
+        if (ratio - 1.).abs() > 1e-3 {
+            self.pet.pose(&self.rig);
+        }
+        self.seen = self.start.elapsed().as_secs_f32();
+        self.redraw = true;
+        true
+    }
     /// How far the window under her has moved her.
     fn update_windows(&mut self, now: Instant) -> Result<Vec2> {
         let mut moved = Vec2::ZERO;
@@ -992,6 +1245,8 @@ impl Stage {
         let fullscreen = desktop.fullscreen;
         let old_density = desktop.pixels_per_unit();
         let mut switched = desktop.refresh(window, now);
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut crossed = false;
         let mut hand = None;
         if matches!(
             self.pet.brain.act,
@@ -1016,6 +1271,15 @@ impl Stage {
             desktop.scan(now, true);
             switched = true;
         }
+        #[cfg(target_os = "linux")]
+        if self.pane.is_layer() {
+            self.open_edges(now.duration_since(self.last).as_secs_f32().min(0.05));
+            crossed = self.cross_seam(now);
+        }
+        let Some(desktop) = &mut self.desktop else {
+            return Ok(moved);
+        };
+        let window = self.pane.winit_window().map(AsRef::as_ref);
         if fullscreen != desktop.fullscreen {
             (desktop.pressed, desktop.carried) = (false, false);
             desktop.route(window, false)?;
@@ -1029,7 +1293,7 @@ impl Stage {
             let ratio = desktop.pixels_per_unit() / old_density;
             self.pane.resize(&self.renderer.d);
             self.reframe(ratio, hand);
-        } else if changed && !desktop.fullscreen {
+        } else if changed && !crossed && !desktop.fullscreen {
             let before = self.pet.brain.seat();
             desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
             if let (Some((old, from)), Some((new, to))) = (before, self.pet.brain.seat())
@@ -1050,10 +1314,12 @@ impl Stage {
     fn update(&mut self, now: Instant, draw_inline: bool) -> Result<()> {
         self.pump_platform(now)?;
         #[cfg(target_os = "linux")]
-        self.follow_layer(now);
+        self.sweep();
         let mut slide = self.update_windows(now)?;
         if self.fullscreen() {
             if self.pane.is_layer() {
+                #[cfg(target_os = "linux")]
+                self.mind_side(now);
                 self.draw()?;
             }
             self.next = now + Duration::from_millis(300);
@@ -1077,6 +1343,8 @@ impl Stage {
         self.sync_audio();
         self.poll_desktop()?;
         slide += self.pet.stick();
+        #[cfg(target_os = "linux")]
+        self.mind_side(now);
         if slide.length() * self.view.scale > 0.25 {
             self.slid = Some(now);
         }
@@ -1093,6 +1361,7 @@ impl Stage {
         };
         self.next = now + Duration::from_secs_f32(interval);
         if first
+            || std::mem::take(&mut self.redraw)
             || previous != self.pet.frame
             || self.tutorial.is_some()
             || self.leaving.is_some()
@@ -1154,6 +1423,8 @@ impl Stage {
         }
         self.renderer.submit(enc);
         frame.present();
+        #[cfg(target_os = "linux")]
+        self.draw_side();
         self.shown = self.pet.drawing.placement();
         // The old window is behind the new one by now. Skip a frame rather
         // than wait if the system has already put it away.

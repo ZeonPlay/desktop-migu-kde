@@ -157,6 +157,7 @@ impl Art {
         let mut pen = Pen {
             sprites: &mut d.sprites,
             limits: b.limits,
+            open: b.open,
             opacity: 1.,
         };
         if whirl {
@@ -569,9 +570,13 @@ fn outside(points: &[Vec3], start: Vec2, dir: Vec2, radius: f32) -> Vec2 {
 struct Pen<'a> {
     sprites: &'a mut Vec<Sprite>,
     limits: Vec2,
+    open: [f32; 2],
     opacity: f32,
 }
 impl Pen<'_> {
+    fn fits(&self, x: f32, reach: f32) -> bool {
+        x - reach >= -self.limits.x - self.open[0] && x + reach <= self.limits.x + self.open[1]
+    }
     fn tail_lines(&mut self, points: &[Vec3], tip: TailTip, length: f32, direction: f32) {
         let n = tip.normal;
         if n == Vec2::ZERO {
@@ -601,7 +606,7 @@ impl Pen<'_> {
         let height = width * 0.79;
         if self.sprites.len() + 3 > CAPACITY
             || center.y + height > self.limits.y
-            || center.x.abs() + width * 1.39 > self.limits.x
+            || !self.fits(center.x, width * 1.39)
         {
             return;
         }
@@ -629,7 +634,7 @@ impl Pen<'_> {
     }
     fn draw_with(&mut self, glyph: Glyph, pos: Vec2, size: f32, rotation: f32, params: Vec2) {
         if self.sprites.len() >= CAPACITY
-            || pos.x.abs() + size.abs() > self.limits.x
+            || !self.fits(pos.x, size.abs())
             || pos.y + size.abs() > self.limits.y
             || pos.y < -0.005
         {
@@ -917,6 +922,7 @@ mod tests {
             let mut pen = Pen {
                 sprites: &mut sprites,
                 limits: Vec2::splat(3.),
+                open: [0.; 2],
                 opacity: 1.,
             };
             pen.stars(Vec2::Y, 0.21, phase * 0.5, phase);

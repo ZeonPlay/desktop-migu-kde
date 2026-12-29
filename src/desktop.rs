@@ -343,20 +343,6 @@ impl Desktop {
         platform::layer(&self.state)
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn switch_layer(&mut self, layer: Rc<RefCell<wayland::Layer>>, now: Instant) {
-        // A release from the original grab can arrive in the same poll as a
-        // second crossing. Let carry() finish that release on the new output.
-        let held = self.pressed && (!self.carried || platform::button(&self.state));
-        self.state = linux::State::Wayland(layer);
-        self.windows.clear();
-        self.next_windows = now;
-        self.carried = self.pressed;
-        if held {
-            self.begin_handover();
-        }
-    }
-
     pub fn same_screen(&self, other: &Self) -> bool {
         #[cfg(target_os = "linux")]
         if let (Some(a), Some(b)) = (self.layer(), other.layer()) {
@@ -390,7 +376,13 @@ impl Desktop {
     }
 
     pub fn pixels_per_unit(&self) -> f32 {
-        pixels_per_unit(self.area().scale)
+        let scale = self.area().scale;
+        if self.uses_window() {
+            pixels_per_unit(scale)
+        } else {
+            // Wayland outputs share logical units, not pixels.
+            scale as f32
+        }
     }
 
     pub fn view(&self, zoom: f32) -> View {
@@ -496,6 +488,10 @@ impl Desktop {
 
     fn place(&mut self, window: &Window, now: Instant) {
         self.align(window);
+        self.look_again(now);
+    }
+
+    pub fn look_again(&mut self, now: Instant) {
         self.next_windows = now;
         self.windows.clear();
         self.fullscreen = false;
@@ -559,6 +555,51 @@ impl Desktop {
         self.screens.swap(0, i);
         self.place(window, now);
         Some(at)
+    }
+
+    /// The side of this screen that leads to the one with this point, if she
+    /// can run there: 1 for the right, -1 for the left.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn doorway(&self, p: Vec2) -> Option<f32> {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().doorway(p);
+        }
+        None
+    }
+
+    /// Whether the screen beside this one, shown by `view`, has something in
+    /// fullscreen. She stays out of its way until she goes there.
+    #[cfg(target_os = "linux")]
+    pub fn busy_beside(&self, own: &View, view: &View) -> bool {
+        // Both views show the same world.
+        let ratio = view.scale / own.scale;
+        let there = |x: f32, y: f32| (Vec2::new(x, y) - own.origin) * ratio + view.origin;
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .map(|w| {
+                let (a, b) = (there(w.left, w.top), there(w.right, w.bottom));
+                WindowRect {
+                    left: a.x,
+                    top: a.y,
+                    right: b.x,
+                    bottom: b.y,
+                    ..*w
+                }
+            })
+            .collect();
+        ledges::fullscreen(&windows, view.size)
+    }
+
+    /// Whether another monitor she can be carried to has this point.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn beyond(&self, p: Vec2) -> bool {
+        #[cfg(target_os = "linux")]
+        if let linux::State::Wayland(layer) = &self.state {
+            return layer.borrow().beyond(p);
+        }
+        false
     }
 
     pub fn cursor_position(&self) -> Option<Vec2> {

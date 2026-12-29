@@ -213,16 +213,18 @@ impl Kwin {
         self.shared.desk().cursor
     }
 
-    /// The output under KWin's latest global cursor position. This uses the
-    /// full output bounds sent in the initial snapshot, so it also works on
-    /// older KWin versions without Workspace.screenAt().
-    pub fn cursor_output(&self) -> Option<Output> {
-        let desk = self.shared.desk();
-        parse_output_at(&desk.windows, desk.cursor?)
-    }
-
     pub fn output(&self, name: &str) -> Option<Output> {
         parse_output(self.shared.desk().windows.as_ref()?, Some(name))
+    }
+
+    /// The other output under a point that has left the output `from`.
+    pub fn crossing(&self, from: &str, point: Vec2) -> Option<Output> {
+        parse_crossing(self.shared.desk().windows.as_ref()?, from, point)
+    }
+
+    /// The output beside `from` on the way to a point, and its side.
+    pub fn neighbour(&self, from: &str, point: Vec2) -> Option<(f32, Output)> {
+        parse_neighbour(self.shared.desk().windows.as_ref()?, from, point)
     }
 
     pub fn snapshot_since(&self, output: &str, seen: Option<u64>) -> Option<(u64, Snapshot)> {
@@ -306,16 +308,54 @@ fn parse_output(value: &Value, name: Option<&str>) -> Option<Output> {
     })
 }
 
-fn contains(rect: LogicalRect, point: Vec2) -> bool {
-    point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+/// Panels belong to their screen, so carrying her over one crosses nothing.
+fn parse_crossing(value: &Value, from: &str, point: Vec2) -> Option<Output> {
+    let outputs = value.get("outputs")?.as_array()?;
+    let covers = |output: &&Value| {
+        parse_rect(output, "bounds").is_some_and(|screen| {
+            point.x >= screen.left
+                && point.x < screen.right
+                && point.y >= screen.top
+                && point.y < screen.bottom
+        })
+    };
+    let current = outputs.iter().find(|o| string(o, "name") == Some(from))?;
+    if covers(&current) {
+        return None;
+    }
+    let target = outputs.iter().find(covers)?;
+    parse_output(value, string(target, "name"))
 }
 
-fn parse_output_at(value: &Option<Value>, cursor: Vec2) -> Option<Output> {
-    let value = value.as_ref()?;
-    let output = value.get("outputs")?.as_array()?.iter().find(|output| {
-        parse_rect(output, "bounds").is_some_and(|bounds| contains(bounds, cursor))
-    })?;
-    parse_output(value, string(output, "name"))
+/// She can only run sideways, so a screen above or below is out of reach.
+fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Output)> {
+    let outputs = value.get("outputs")?.as_array()?;
+    let current = outputs.iter().find(|o| string(o, "name") == Some(from))?;
+    let here = parse_rect(current, "bounds")?;
+    let side = if point.x >= here.right {
+        1.
+    } else if point.x < here.left {
+        -1.
+    } else {
+        return None;
+    };
+    // The one at the height of the point, or sharing most of that edge.
+    let (_, name) = outputs
+        .iter()
+        .filter_map(|output| {
+            let there = parse_rect(output, "bounds")?;
+            let gap = if side > 0. {
+                there.left - here.right
+            } else {
+                here.left - there.right
+            };
+            let shared = here.bottom.min(there.bottom) - here.top.max(there.top);
+            let level = point.y >= there.top && point.y < there.bottom;
+            let weight = if level { f32::INFINITY } else { shared };
+            (gap.abs() < 1.5 && shared > 1.).then_some((weight, string(output, "name")?))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some((side, parse_output(value, Some(name))?))
 }
 
 /// KWin names windows by UUID. Half of its random bits tell them apart.
@@ -337,7 +377,8 @@ fn parse_snapshot(value: &Value, output_name: &str) -> Option<Snapshot> {
         let Some(rect) = parse_rect(window, "rect") else {
             continue;
         };
-        if !screen.overlaps(rect) {
+        // Keep windows on other screens, so she can ride one across.
+        if string(window, "kind") != Some("window") && !screen.overlaps(rect) {
             continue;
         }
         match string(window, "kind") {
@@ -412,35 +453,14 @@ mod tests {
     }
 
     #[test]
-    fn kwin_cursor_follows_full_output_bounds_across_panels_and_scales() {
-        let mut state = Desk::default();
-        state.update_windows(desk());
-        state.cursor = Some(Vec2::new(600., 12.));
-        let output = parse_output_at(&state.windows, state.cursor.unwrap()).unwrap();
-        assert_eq!(output.name, "eDP-1");
-        assert_eq!(output.origin, Vec2::new(0., 30.));
-        assert_eq!(output.scale, 1.5);
-
-        state.cursor = Some(Vec2::new(1920., 400.));
-        assert_eq!(
-            parse_output_at(&state.windows, state.cursor.unwrap())
-                .unwrap()
-                .name,
-            "DP-1"
-        );
-        // A gap between displays has no target, so the held pet cannot jump.
-        let mut gap = desk();
-        gap["outputs"][0]["bounds"] = json!([1600, 0, 1686, 1080]);
-        state.update_windows(gap);
-        state.cursor = Some(Vec2::new(1500., 400.));
-        assert!(parse_output_at(&state.windows, state.cursor.unwrap()).is_none());
-    }
-
-    #[test]
     fn kwin_windows_keep_their_order_and_leave_migu_out() {
         let snapshot = parse_snapshot(&desk(), "eDP-1").unwrap();
         let ids: Vec<_> = snapshot.windows.iter().map(|w| w.id).collect();
-        assert_eq!(ids, [2, 4]);
+        assert_eq!(
+            ids,
+            [2, 4, 5],
+            "a window on the other screen can still carry her"
+        );
         assert!(!snapshot.windows[0].platform && snapshot.windows[1].platform);
         assert_eq!(snapshot.own.unwrap().left, 200.);
         assert!(parse_snapshot(&desk(), "HDMI-A-1").is_none());
@@ -462,6 +482,44 @@ mod tests {
         assert_eq!(snapshot.windows[1].rect.left, 360.);
         assert_eq!(snapshot.cursor, state.cursor);
         assert!(state.snapshot_since("eDP-1", Some(next)).is_none());
+    }
+
+    #[test]
+    fn kwin_crossing_needs_another_screen_and_ignores_panels_and_gaps() {
+        let desk = desk();
+        let cross = |from, x, y| parse_crossing(&desk, from, Vec2::new(x, y)).map(|o| o.name);
+        assert_eq!(cross("eDP-1", 700., 400.), None);
+        assert_eq!(cross("eDP-1", 700., 10.), None, "still on her own screen");
+        assert_eq!(cross("eDP-1", 1365.9, 400.), None);
+        assert_eq!(cross("eDP-1", 1366., 400.).as_deref(), Some("DP-1"));
+        assert_eq!(cross("DP-1", 1365.9, 400.).as_deref(), Some("eDP-1"));
+        assert_eq!(cross("DP-1", 1000., 900.), None, "nothing is below eDP-1");
+        assert_eq!(cross("HDMI-A-1", 700., 400.), None);
+        let output = parse_crossing(&desk, "DP-1", Vec2::new(10., 10.)).unwrap();
+        assert_eq!((output.origin, output.scale), (Vec2::new(0., 30.), 1.5));
+    }
+
+    #[test]
+    fn kwin_neighbours_are_beside_her_on_the_way_to_the_cursor() {
+        let screen = |name, rect: [i32; 4]| json!({ "name": name, "area": rect, "bounds": rect });
+        let desk = json!({ "outputs": [
+            screen("left", [0, 0, 800, 600]),
+            screen("middle", [800, 0, 800, 600]),
+            screen("right", [1600, 100, 800, 600]),
+            screen("above", [800, -600, 800, 600]),
+            screen("corner", [1600, -500, 800, 600]),
+        ]});
+        let go = |from, x, y| {
+            parse_neighbour(&desk, from, Vec2::new(x, y)).map(|(side, o)| (side, o.name))
+        };
+        let some = |side, name: &str| Some((side, name.to_owned()));
+        assert_eq!(go("left", 1000., 300.), some(1., "middle"));
+        assert_eq!(go("left", 2000., 300.), some(1., "middle"), "one at a time");
+        assert_eq!(go("middle", 2000., 300.), some(1., "right"));
+        assert_eq!(go("middle", 100., 300.), some(-1., "left"));
+        assert_eq!(go("middle", 1200., 300.), None, "on her own screen");
+        assert_eq!(go("middle", 1200., -300.), None, "out of reach");
+        assert_eq!(go("left", -5., 300.), None);
     }
 
     #[test]

@@ -34,14 +34,14 @@ The menu offers **Open Download Page** if the installed app lacks the publisher�
 | Send one home | **Send One Home** appears in the tray when you have at least two. The last one to arrive goes home first. **Quit Migu** sends everyone home. |
 | Give her a swing | Shake the cursor to call her, then move it gently from side to side once she grabs on. Click to let her drop. |
 | Turn off shake to call | Turn off **Settings → Shake mouse to call**. This applies to all Migus and stays off when you reopen the app. |
-| Move to another monitor | Pick her up and drag her across. She can also cross screens while hanging from your cursor. |
+| Move to another monitor | Pick her up and drag her across. She can also cross screens while hanging from your cursor. On KDE Plasma, shake the cursor on the monitor to her left or right and she runs over. |
 | Sit on a window | Let go when her feet are just above the top edge. She moves with the window. |
 | Change her size | Choose 50%, 100%, 150% or 200% under **Settings → Size** in the menu bar or tray. |
 | Start at login | Turn on **Settings → Start on login**. Turn it off to stop launching at your next login. |
 | Cheer her up | Move the cursor back and forth in short strokes over her head. |
 | Mute or quit | Turn off **Settings → Sound effects** or choose **Quit Migu**. |
 
-On macOS, Windows and X11, Migu starts on the monitor you last carried her to, or on your primary monitor if that one is disconnected. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display.
+On macOS, Windows and X11, Migu starts on the monitor you last carried her to, or on your primary monitor if that one is disconnected. If you disconnect her monitor, she moves to a remaining screen. On Wayland, the compositor chooses the display she starts on, and only KDE Plasma can move her to another one.
 
 All the Migus share a single tray icon, size and sound settings. Quit and reopen the app to start with one Migu at your last chosen size. The tutorial uses the default size so the instructions stay visible. In windowed mode, press `S` to cycle through the four sizes.
 
