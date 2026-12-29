@@ -215,9 +215,9 @@ fn called_from_the_next_screen_she_runs_all_the_way_to_the_edge() {
         .pointer_event(Vec2::new(-p.brain.limits.x + 1., 1.2), Vec2::ZERO);
     p.brain.respond(Intent::Call);
     let next = Vec2::new(p.brain.limits.x + 2., 1.2);
-    assert!(!p.brain.at_edge(1.) && !p.brain.at_edge(-1.));
+    p.brain.open = [0., 3.];
     let mut n = 0;
-    while !p.brain.at_edge(1.) {
+    while p.brain.x < p.brain.limits.x {
         p.brain.pointer_event(next, Vec2::ZERO);
         p.brain.run_on(2.);
         p.step(r);
@@ -227,8 +227,13 @@ fn called_from_the_next_screen_she_runs_all_the_way_to_the_edge() {
     }
     assert!(n as f32 * DT > 11., "too short to prove anything: {n}");
     // Without a screen there, the edge is still a wall.
+    let mut p = pet();
+    p.brain
+        .pointer_event(Vec2::new(p.brain.limits.x - 0.2, 1.2), Vec2::ZERO);
+    p.brain.respond(Intent::Call);
     p.brain.run_on(5.);
-    for _ in 0..60 {
+    let next = Vec2::new(p.brain.limits.x + 2., 1.2);
+    for _ in 0..200 {
         p.brain.pointer_event(next, Vec2::ZERO);
         p.step(r);
         check(&p);
@@ -257,10 +262,11 @@ fn called_from_the_next_screen_she_goes_on_after_running_off_a_window() {
             p.brain.pointer_event(goal, Vec2::ZERO);
             if away {
                 p.brain.run_on(2.);
+                p.brain.open = [0., 3.];
             }
             p.step(r);
             fell |= p.brain.act == Drop;
-            there |= fell && p.brain.at_edge(1.);
+            there |= fell && p.brain.x > p.brain.limits.x;
         }
         assert!(fell, "the window ends at 1.1 of {edge}");
         // Ordinary calls still end with the fall.
@@ -283,7 +289,8 @@ fn on_a_window_that_reaches_the_edge_she_gets_there_without_a_bump() {
     p.brain.pointer_event(goal, Vec2::ZERO);
     p.brain.respond(Intent::Call);
     let mut n = 0;
-    while !p.brain.at_edge(1.) {
+    p.brain.open = [0., 3.];
+    while p.brain.x < p.brain.limits.x - 0.05 {
         p.brain.pointer_event(goal, Vec2::ZERO);
         p.brain.run_on(2.);
         p.step(r);
@@ -298,6 +305,39 @@ fn on_a_window_that_reaches_the_edge_she_gets_there_without_a_bump() {
         p.step(r);
     }
     assert!(p.brain.chase_active, "forgot the call in {:?}", p.brain.act);
+}
+
+#[test]
+fn where_the_desktop_goes_on_the_hand_carries_her_across_the_edge_in_one_piece() {
+    let r = rig();
+    for open in [false, true] {
+        let mut p = pet();
+        let edge = p.brain.limits.x;
+        p.brain.open = [0., if open { 3. } else { 0. }];
+        let grip = grab_tie(&mut p);
+        p.moved(r, Vec2::new(edge, grip.y + 0.7), 0.4);
+        steps(&mut p, 12);
+        let (lo, hi) = p.drawing.bounds();
+        assert_eq!(hi.x > edge + 0.2, open, "{hi}");
+        if !open {
+            continue;
+        }
+        assert!(lo.x < edge - 0.2, "both monitors show a part of her");
+        // The next monitor takes over. Only the origin of her world changes.
+        let by = Vec2::new(-2. * edge, 0.);
+        let before = (p.drawing.bounds(), p.brain.pointer.unwrap());
+        p.relocate(by);
+        p.brain.open = [3., 0.];
+        steps(&mut p, 1);
+        let after = p.drawing.bounds();
+        assert!((after.0 - by).distance(before.0.0) < 0.12);
+        assert!((after.1 - by).distance(before.0.1) < 0.12);
+        assert_eq!(p.brain.pointer, Some(before.1 + by));
+        // Let go there, she lands across the seam and is not pushed off it.
+        p.button(r, false, 2.);
+        steps(&mut p, 40);
+        assert!(p.drawing.bounds().0.x < -edge);
+    }
 }
 
 #[test]

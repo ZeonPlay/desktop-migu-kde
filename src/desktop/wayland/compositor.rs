@@ -166,6 +166,14 @@ impl Compositor {
         }
     }
 
+    /// The named output as it is now.
+    pub fn output(&self, name: &str) -> Option<Output> {
+        match self {
+            Self::Kwin(kwin) => kwin.output(name),
+            Self::Socket { .. } | Self::Other => None,
+        }
+    }
+
     /// The output under a point that has left `from`. Only KWin reports
     /// windows and the pointer for every output.
     pub fn crossing(&self, from: &str, point: Vec2) -> Option<Output> {

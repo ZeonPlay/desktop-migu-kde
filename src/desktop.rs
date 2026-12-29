@@ -491,7 +491,7 @@ impl Desktop {
         self.look_again(now);
     }
 
-    fn look_again(&mut self, now: Instant) {
+    pub fn look_again(&mut self, now: Instant) {
         self.next_windows = now;
         self.windows.clear();
         self.fullscreen = false;
@@ -538,12 +538,6 @@ impl Desktop {
         p: Vec2,
         dragged: bool,
     ) -> Option<Vec2> {
-        #[cfg(target_os = "linux")]
-        if let linux::State::Wayland(layer) = &self.state {
-            let at = layer.borrow_mut().cross(p)?;
-            self.look_again(now);
-            return Some(at);
-        }
         let window = window?;
         let from = self.area();
         let (i, at) = self
@@ -574,18 +568,28 @@ impl Desktop {
         None
     }
 
-    /// Go through that doorway.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-    pub fn step_over(&mut self, now: Instant, p: Vec2) -> bool {
-        #[cfg(target_os = "linux")]
-        if let linux::State::Wayland(layer) = &self.state {
-            let moved = layer.borrow_mut().step_over(p);
-            if moved {
-                self.look_again(now);
-            }
-            return moved;
-        }
-        false
+    /// Whether the screen beside this one, shown by `view`, has something in
+    /// fullscreen. She stays out of its way until she goes there.
+    #[cfg(target_os = "linux")]
+    pub fn busy_beside(&self, own: &View, view: &View) -> bool {
+        // Both views show the same world.
+        let ratio = view.scale / own.scale;
+        let there = |x: f32, y: f32| (Vec2::new(x, y) - own.origin) * ratio + view.origin;
+        let windows: Vec<_> = self
+            .windows
+            .iter()
+            .map(|w| {
+                let (a, b) = (there(w.left, w.top), there(w.right, w.bottom));
+                WindowRect {
+                    left: a.x,
+                    top: a.y,
+                    right: b.x,
+                    bottom: b.y,
+                    ..*w
+                }
+            })
+            .collect();
+        ledges::fullscreen(&windows, view.size)
     }
 
     /// Whether another monitor she can be carried to has this point.

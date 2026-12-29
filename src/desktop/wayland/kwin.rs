@@ -213,6 +213,10 @@ impl Kwin {
         self.shared.desk().cursor
     }
 
+    pub fn output(&self, name: &str) -> Option<Output> {
+        parse_output(self.shared.desk().windows.as_ref()?, Some(name))
+    }
+
     /// The other output under a point that has left the output `from`.
     pub fn crossing(&self, from: &str, point: Vec2) -> Option<Output> {
         parse_crossing(self.shared.desk().windows.as_ref()?, from, point)
@@ -335,7 +339,7 @@ fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Outpu
     } else {
         return None;
     };
-    // The one sharing most of that edge.
+    // The one at the height of the point, or sharing most of that edge.
     let (_, name) = outputs
         .iter()
         .filter_map(|output| {
@@ -346,7 +350,9 @@ fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Outpu
                 here.left - there.right
             };
             let shared = here.bottom.min(there.bottom) - here.top.max(there.top);
-            (gap.abs() < 1.5 && shared > 1.).then_some((shared, string(output, "name")?))
+            let level = point.y >= there.top && point.y < there.bottom;
+            let weight = if level { f32::INFINITY } else { shared };
+            (gap.abs() < 1.5 && shared > 1.).then_some((weight, string(output, "name")?))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some((side, parse_output(value, Some(name))?))

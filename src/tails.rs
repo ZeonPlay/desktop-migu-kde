@@ -280,8 +280,8 @@ impl Tail {
                     (b.floor() + foot).min(rest[i].y),
                     (b.limits.y - radius).max(rest[i].y),
                 );
-                let wall = (b.limits.x - radius).max(rest[i].x.abs());
-                x.x = x.x.clamp(-wall, wall);
+                let wall = |open: f32| (b.limits.x + open - radius).max(rest[i].x.abs());
+                x.x = x.x.clamp(-wall(b.open[0]), wall(b.open[1]));
                 p[i] = x;
             }
             // Bound the bend radius and preserve arc length even on a teleport.
@@ -488,7 +488,10 @@ impl Tail {
             let candidate = std::array::from_fn(|i| self.rest[i].lerp(target[i], w));
             self.skin(&candidate, &mut d.points[range.clone()]);
             let inside = d.points[range.clone()].iter().all(|p| {
-                p.x.abs() <= b.limits.x && p.y >= b.floor() - 0.00001 && p.y <= b.limits.y
+                p.x >= -b.limits.x - b.open[0]
+                    && p.x <= b.limits.x + b.open[1]
+                    && p.y >= b.floor() - 0.00001
+                    && p.y <= b.limits.y
             });
             if inside && contacts.tail_clear(r, &d.points, self.part) {
                 valid = candidate;

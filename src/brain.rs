@@ -154,6 +154,9 @@ pub struct Brain {
     pub yaw: f32,
     pub pointer: Option<Vec2>,
     pub limits: Vec2,
+    /// How far she may reach past the left and right edges, onto the screens
+    /// that continue there. Zero where the desktop ends.
+    pub open: [f32; 2],
     // Stay within reach during the tutorial, without naps or wandering off.
     pub attentive: bool,
     // Never get up or be lifted, like the one in the box on the website.
@@ -231,6 +234,7 @@ impl Brain {
             yaw: 0.13,
             pointer: None,
             limits,
+            open: [0.; 2],
             attentive: false,
             settled: false,
             mood: Feelings {
@@ -297,6 +301,21 @@ impl Brain {
     pub fn edge(&self) -> f32 {
         (self.limits.x - 0.91).max(0.15)
     }
+    /// Whether another screen continues on this side, 1 being the right.
+    pub fn opens(&self, side: f32) -> bool {
+        self.open[usize::from(side > 0.)] > 0.
+    }
+    /// Keep her within `limit`, or up to the seam where the desktop goes on.
+    fn within(&self, x: f32, limit: f32) -> f32 {
+        let end = |side| {
+            if self.opens(side) {
+                self.limits.x
+            } else {
+                limit
+            }
+        };
+        x.clamp(-end(-1.), end(1.))
+    }
 
     pub fn floor(&self) -> f32 {
         self.support.map_or(0., |s| s.y)
@@ -326,11 +345,6 @@ impl Brain {
         }
     }
 
-    /// Whether she has run up to this side of the screen, 1 being the right.
-    pub fn at_edge(&self, side: f32) -> bool {
-        self.act == Chase && self.x * side >= self.edge() - 0.01
-    }
-
     /// The cursor went to the next screen. Give her the time to run there.
     pub fn run_on(&mut self, seconds: f32) {
         if self.chase_active {
@@ -357,7 +371,7 @@ impl Brain {
         };
         for &new in &self.ledges {
             let contact = new.anchor + offset;
-            let x = contact.clamp(-limit, limit);
+            let x = self.within(contact, limit);
             if new.id != old.id || contact.abs() > self.limits.x || !new.supports(contact) {
                 continue;
             }
@@ -405,7 +419,7 @@ impl Brain {
             .filter(|s| s.y > self.floor() && (to.y..=from.y).contains(&s.y))
             .filter(|s| {
                 let x = crossing(s.y);
-                x.abs() <= self.edge() && s.supports(x)
+                x == self.within(x, self.edge()) && s.supports(x)
             })
             .max_by(|a, b| a.y.total_cmp(&b.y))
         else {
@@ -629,7 +643,7 @@ impl Brain {
                 self.hop_origin = self.x;
                 let dest = self.pointer.unwrap_or(Vec2::new(self.x, 1.6));
                 self.hop_target =
-                    (self.x + (dest.x - self.x).clamp(-0.6, 0.6)).clamp(-self.edge(), self.edge());
+                    self.within(self.x + (dest.x - self.x).clamp(-0.6, 0.6), self.edge());
                 self.lift = (dest.y - self.floor() - PALM_HEIGHT)
                     .clamp(0.21, if self.efforts > 1 { 1.16 } else { 1.04 });
             }
@@ -677,7 +691,7 @@ impl Brain {
             .filter_map(|s| {
                 let t = time(s.y);
                 let x = self.x + self.velocity.x * t;
-                (s.supports(x) && x.abs() <= self.edge()).then_some(t)
+                (s.supports(x) && x == self.within(x, self.edge())).then_some(t)
             })
             .fold(time(0.), f32::min)
     }
@@ -831,6 +845,32 @@ impl Brain {
         self.spin.relocate(by);
     }
 
+    /// The same, taking the window under her along to another screen.
+    #[cfg(target_os = "linux")]
+    pub fn carry_over(&mut self, by: Vec2) {
+        let support = self.support;
+        self.relocate(by);
+        self.support = support.map(|s| Ledge {
+            anchor: s.anchor + by.x,
+            left: s.left + by.x,
+            right: s.right + by.x,
+            y: s.y + by.y,
+            ..s
+        });
+    }
+    /// The floor can lie higher or lower on the screen she just came to.
+    #[cfg(target_os = "linux")]
+    pub fn find_floor(&mut self) {
+        if self.support.is_some() || matches!(self.act, Hold | Hang | Drop | Leap) {
+            return;
+        }
+        if self.y > 0.04 {
+            self.step_off();
+        } else {
+            self.y = 0.;
+        }
+    }
+
     /// Reading a lesson should not cost the grip she has just won.
     pub fn keep_grip(&mut self) {
         if self.act == Hang {
@@ -909,7 +949,8 @@ impl Brain {
                 } else {
                     self.side
                 };
-            let limit = if action.runs() {
+            // She runs into the end of the desktop, not into the next screen.
+            let limit = if action.runs() && !self.opens(toward) {
                 self.limits.x
             } else {
                 self.edge()
@@ -927,7 +968,9 @@ impl Brain {
             return;
         }
         let dest = if chase {
-            self.pointer.unwrap().x.clamp(-self.limits.x, self.limits.x)
+            // Aim past a seam, so that she runs through it.
+            let end = |side| self.limits.x + if self.opens(side) { 0.5 } else { 0. };
+            self.pointer.unwrap().x.clamp(-end(-1.), end(1.))
         } else {
             self.dest
         };
@@ -993,9 +1036,16 @@ impl Brain {
         }
         let side = step.signum();
         let from = self.x * side + HEAD_REACH;
-        let edge = self
-            .window_hit(step, 0.)
-            .map_or(self.limits.x - SCREEN_MARGIN, |(_, point)| point.x * side);
+        let edge = self.window_hit(step, 0.).map_or_else(
+            || {
+                if self.opens(side) {
+                    f32::INFINITY
+                } else {
+                    self.limits.x - SCREEN_MARGIN
+                }
+            },
+            |(_, point)| point.x * side,
+        );
         if !(from..=from + step.abs()).contains(&edge) {
             return false;
         }
@@ -1350,7 +1400,9 @@ impl Brain {
             }
             _ => {}
         }
-        self.x = self.x.clamp(-self.limits.x, self.limits.x);
+        self.x = self
+            .x
+            .clamp(-self.limits.x - self.open[0], self.limits.x + self.open[1]);
         if self.act == Hop && !self.ledges.is_empty() {
             self.catch_ledge(
                 Vec2::new(self.x, self.y + hop_height(t - DT)),

@@ -304,6 +304,9 @@ pub struct Renderer {
     uploads: util::StagingBelt,
     /// Draw at a lower resolution, where the processor does it all.
     pub frugal: bool,
+    /// The largest scale she is drawn at, if she shows on more than one
+    /// surface. They all share one drawing.
+    pub detail: f32,
     tile_layout: BindGroupLayout,
     seam_layout: BindGroupLayout,
     face: RenderPipeline,
@@ -587,6 +590,7 @@ impl Renderer {
             #[cfg(not(target_arch = "wasm32"))]
             uploads: util::StagingBelt::new(4096),
             frugal: false,
+            detail: 0.,
             tile_layout,
             seam_layout,
             face,
@@ -639,11 +643,12 @@ impl Renderer {
         let center = (lo + hi) * 0.5;
         let pixel = view.screen(drawing.screen_point(center));
         let span = (hi - lo).max_element().max(1.6) + 0.15;
+        let detail = view.scale.max(self.detail);
         let edge = if self.frugal {
-            if view.scale < 150. { 512 } else { 768 }
-        } else if view.scale < 207. {
+            if detail < 150. { 512 } else { 768 }
+        } else if detail < 207. {
             1024
-        } else if view.scale < 400. {
+        } else if detail < 400. {
             1536
         } else {
             2048

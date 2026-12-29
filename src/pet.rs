@@ -152,7 +152,7 @@ impl Pet {
             return false;
         };
         let (lo, hi) = d.rotated_bounds();
-        let shift = confine(q - (d.screen_point(anchor) - d.shift), lo, hi, b.limits);
+        let shift = confine(q - (d.screen_point(anchor) - d.shift), lo, hi, b);
         // Record the new root immediately. A release can arrive before the
         // next pose, even in the same frame as the initial grab.
         b.x = d.screen_point(self.posed_origin).x - d.shift.x + shift.x;
@@ -184,7 +184,7 @@ impl Pet {
         // The displayed pose can extend further than the live mesh.
         let (lo, hi) = self.drawing.rotated_bounds();
         let before = self.drawing.shift;
-        self.drawing.shift = confine(drag.shift, lo, hi, self.brain.limits);
+        self.drawing.shift = confine(drag.shift, lo, hi, &self.brain);
         self.drawing.shift - before
     }
     pub fn button(&mut self, r: &Rig, down: bool, t: f32) {
@@ -210,8 +210,17 @@ impl Pet {
     /// Carry every world-space position to a new origin. Velocities, the pose
     /// and the grip are untouched, so nothing moves on screen.
     pub fn relocate(&mut self, by: Vec2) {
-        let offset = by.extend(0.);
         self.brain.relocate(by);
+        self.shift_origin(by);
+    }
+    /// The same, for a move to the next screen that a window can make with her.
+    #[cfg(target_os = "linux")]
+    pub fn carry_over(&mut self, by: Vec2) {
+        self.brain.carry_over(by);
+        self.shift_origin(by);
+    }
+    fn shift_origin(&mut self, by: Vec2) {
+        let offset = by.extend(0.);
         self.pointer.relocate(by);
         self.drawing.relocate(by);
         if let Some(drag) = &mut self.pending_drag {
@@ -325,7 +334,7 @@ impl Pet {
             self.follow(r, q);
         } else {
             let (a, z) = d.rotated_bounds();
-            d.shift = confine(d.shift, a, z, b.limits);
+            d.shift = confine(d.shift, a, z, b);
         }
     }
     #[cfg(test)]
@@ -581,7 +590,7 @@ impl Pet {
         if let (Some(anchor), Some(dest)) = (held, b.pointer) {
             offset = dest - anchor;
         }
-        offset = confine(offset, low.truncate(), high.truncate(), b.limits);
+        offset = confine(offset, low.truncate(), high.truncate(), b);
         // A turn or an unfolding leg can move the lowest point past an
         // edge between gravity steps. Sweep that change in pose as well.
         if b.act == Drop
@@ -638,10 +647,11 @@ impl Pet {
     }
 }
 // The same limits apply to a full animation pose and an inter-frame drag.
-fn confine(offset: Vec2, lo: Vec2, hi: Vec2, limits: Vec2) -> Vec2 {
+fn confine(offset: Vec2, lo: Vec2, hi: Vec2, brain: &Brain) -> Vec2 {
     let margin = crate::brain::SCREEN_MARGIN;
-    let min = Vec2::new(-limits.x + margin, 0.) - lo;
-    let max = limits - hi - Vec2::splat(margin);
+    let (limits, [left, right]) = (brain.limits, brain.open);
+    let min = Vec2::new(-limits.x - left + margin, 0.) - lo;
+    let max = limits + Vec2::X * right - hi - Vec2::splat(margin);
     offset.clamp(min, max.max(min))
 }
 fn resolve(r: &Rig, p: &mut [Vec3], bad: &[(usize, usize)]) {
