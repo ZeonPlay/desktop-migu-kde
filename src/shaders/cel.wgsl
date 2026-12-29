@@ -211,6 +211,17 @@ fn expression(uv:vec2<f32>,tile:vec2<f32>)->vec3<f32>{
     return mouth_print(mix(c,ink,line),uv*1536.-vec2(768.,1164.),mode,voice,aa);
 }
 struct GBuffer { @location(0) color:vec4<f32>, @location(1) surface:vec4<f32> };
+// Keep the expression shader out of the pipeline for the rest of the fabric.
+@fragment fn face_flats(v:Panel)->GBuffer{
+    var c:vec3<f32>;
+    if all(frame.face==vec4(0.)) && frame.hair.z==0. && all(frame.motion.zw==vec2(0.)) {
+        c=textureSampleLevel(faceprint,cloth,v.print_uv,0.).rgb;
+    } else {
+        c=expression(v.uv,v.pos.xy);
+    }
+    let label=select(1u,26u+v.mat,v.print_style.x!=0u);
+    return GBuffer(vec4(c,1.),vec4(f32(label),v.pos.z,0.,1.));
+}
 @fragment fn flats(v:Panel,@builtin(front_facing) outside:bool)->GBuffer{
     let t=v.contour;
     let id=v.id;
@@ -221,14 +232,7 @@ struct GBuffer { @location(0) color:vec4<f32>, @location(1) surface:vec4<f32> };
         let lining=textureLoad(fabric_print,vec2<i32>(0),0);
         return GBuffer(lining,vec4(25.,0.,0.,1.));
     }
-    var c=textureSampleLevel(fabric_print,cloth,v.print_uv,0.).rgb;
-    if id==0u {
-        if all(frame.face==vec4(0.)) && frame.hair.z==0. && all(frame.motion.zw==vec2(0.)) {
-            c=textureSampleLevel(faceprint,cloth,v.print_uv,0.).rgb;
-        } else {
-            c=expression(v.uv,v.pos.xy);
-        }
-    }
+    let c=textureSampleLevel(fabric_print,cloth,v.print_uv,0.).rgb;
     // Group touching fabric panels for the outline pass.
     var label=id+1u;
     if id==11u && v.mat==6u {label=23u;}

@@ -843,15 +843,22 @@ impl Brain {
         if self.act.direct() || self.tail_grip.is_some() {
             self.respond(Intent::Cancel);
         }
-        if self.chase_active {
-            self.chase_active = false;
-            if self.act == Notice {
-                self.go(Watch);
-            } else if self.act == Rise && self.after == Chase {
-                self.after = Stand;
-            }
+        self.cancel_chase();
+    }
+
+    /// End a summons without releasing a grip or interrupting a jump.
+    pub fn cancel_chase(&mut self) {
+        if !self.chase_active {
+            return;
+        }
+        self.chase_active = false;
+        if matches!(self.act, Notice | Chase) {
+            self.go(Watch);
+        } else if self.act == Rise && self.after == Chase {
+            self.after = Stand;
         }
     }
+
     fn choose(&mut self) {
         let m = self.mood;
         let r = 0.08 + m.fatigue * m.fatigue * 2.6;

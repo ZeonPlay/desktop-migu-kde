@@ -8,6 +8,7 @@ use std::{path::Path, sync::mpsc};
 use wgpu::*;
 
 pub struct Camera {
+    instance: Instance,
     pub renderer: Renderer,
     pub view: View,
     target: Texture,
@@ -16,7 +17,8 @@ pub struct Camera {
 }
 impl Camera {
     pub fn new(r: &Rig, w: u32, h: u32, zoom: f32) -> Result<Self> {
-        let adapter = pollster::block_on(adapter(&Instance::default(), None))?;
+        let instance = Instance::default();
+        let adapter = pollster::block_on(adapter(&instance, None))?;
         let (d, q) = pollster::block_on(adapter.request_device(&DeviceDescriptor::default()))?;
         let format = TextureFormat::Rgba8Unorm;
         let target = d.create_texture(&TextureDescriptor {
@@ -41,6 +43,7 @@ impl Camera {
             mapped_at_creation: false,
         });
         Ok(Self {
+            instance,
             renderer: Renderer::new(d, q, r, format),
             target,
             buffer,
@@ -71,7 +74,7 @@ impl Camera {
             },
             self.target.size(),
         );
-        r.q.submit([enc.finish()]);
+        r.submit(enc);
         let (tx, rx) = mpsc::channel();
         let slice = self.buffer.slice(..);
         slice.map_async(MapMode::Read, move |v| {
@@ -148,4 +151,25 @@ pub fn pointer(frame: &mut [u8], view: &View, cursor: glam::Vec2, pressed: bool)
             }
         }
     }
+}
+
+#[test]
+fn repeated_composition_reuses_upload_buffers() -> Result<()> {
+    let r = super::rig();
+    let mut camera = Camera::new(r, 256, 216, 1.)?;
+    let mut p = super::pet();
+    let mut counts = Vec::new();
+    for i in 0..120 {
+        if i % 6 == 0 {
+            p.step(r);
+        }
+        p.drawing.shift.x = 0.2 * (i as f32 * 0.08).sin();
+        camera.frame(&p.drawing)?;
+        if i % 30 == 29 {
+            let report = camera.instance.generate_report().unwrap();
+            counts.push(report.hub.buffers.num_kept_from_user);
+        }
+    }
+    assert!(counts.iter().all(|&n| n == counts[0]), "{counts:?}");
+    Ok(())
 }

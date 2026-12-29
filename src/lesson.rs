@@ -101,6 +101,14 @@ impl Lesson {
 
     /// Returns true once, when the last lift turns her into a desktop pet.
     pub fn advance(&mut self, pet: &mut Pet, dt: f32) -> bool {
+        // Calling is the only way to start a hang. Keep an existing grip
+        // playable if the setting changes while she's already swinging.
+        if matches!(self.step, Step::Call | Step::Hang | Step::Swing)
+            && !pet.pointer.mouse_shake_calls()
+            && pet.brain.act != Action::Hang
+        {
+            self.start(Step::Pat);
+        }
         self.shown += dt;
         self.idle += dt;
         if pet.brain.pointer != self.pointer {

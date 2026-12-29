@@ -10,6 +10,7 @@ pub const SIZES: [u16; 4] = [50, DEFAULT_SIZE, 150, 200];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Settings {
     pub sound: bool,
+    pub mouse_shake_calls: bool,
     pub tutorial_done: bool,
     pub size_percent: u16,
     santa_off_year: Option<i32>,
@@ -19,6 +20,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             sound: true,
+            mouse_shake_calls: true,
             tutorial_done: false,
             size_percent: DEFAULT_SIZE,
             santa_off_year: None,
@@ -73,6 +75,7 @@ impl Settings {
         let get = |key: &str, or| value[key].as_bool().unwrap_or(or);
         let settings = Self {
             sound: get("sound", default.sound),
+            mouse_shake_calls: get("mouse_shake_calls", default.mouse_shake_calls),
             tutorial_done: get("tutorial_done", default.tutorial_done),
             santa_off_year: value["santa_off_year"]
                 .as_i64()
@@ -91,6 +94,7 @@ impl Settings {
             "{:#}\n",
             json!({
                 "sound": self.sound,
+                "mouse_shake_calls": self.mouse_shake_calls,
                 "tutorial_done": self.tutorial_done,
                 "size_percent": self.size_percent,
                 "display": display,
@@ -129,6 +133,7 @@ mod tests {
     fn choices_survive_a_round_trip_and_bad_files_fall_back() {
         let s = Settings {
             sound: false,
+            mouse_shake_calls: false,
             tutorial_done: true,
             size_percent: 150,
             santa_off_year: Some(2026),
@@ -156,6 +161,7 @@ mod tests {
         let (enabled, _) = Settings::parse(&reopened.text(None));
         assert_eq!(enabled.santa_for(Some(2026)), Some(true));
         assert!(!enabled.sound);
+        assert!(enabled.mouse_shake_calls);
     }
 
     #[test]
@@ -171,6 +177,7 @@ mod tests {
     fn old_settings_and_invalid_sizes_keep_the_original_scale() {
         let (original, display) = Settings::parse(r#"{"sound":false,"tutorial_done":true}"#);
         assert!(!original.sound && original.tutorial_done);
+        assert!(original.mouse_shake_calls);
         assert_eq!(original.zoom(), 1.);
         assert_eq!(display, None);
         for size in ["-10", "49", "135", "201", "65636", "null", "1.2", r#""90""#] {

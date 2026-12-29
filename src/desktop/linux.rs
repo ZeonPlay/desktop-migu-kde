@@ -282,15 +282,9 @@ pub fn x11_adapter(
     if !needs_x11_gl(&adapter.get_info()) {
         return Ok(adapter);
     }
-    instance
-        .enumerate_adapters(wgpu::Backends::GL)
-        .into_iter()
-        .find(|gl| gl.is_surface_supported(surface))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "X11 transparency needs Mesa EGL/OpenGL or Mesa 24.0.2+. Try --windowed"
-            )
-        })
+    crate::render::gl_adapter(instance, surface).ok_or_else(|| {
+        anyhow::anyhow!("X11 transparency needs Mesa EGL/OpenGL or Mesa 24.0.2+. Try --windowed")
+    })
 }
 
 // Some drivers advertise only Opaque, yet still hand the alpha channel of an

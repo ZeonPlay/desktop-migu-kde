@@ -11,6 +11,7 @@ pub enum Command {
     Add,
     Remove,
     ToggleSound,
+    ToggleMouseShake,
     ToggleSanta,
     SetSize(u16),
     ToggleStartup,
@@ -154,6 +155,7 @@ mod native {
         remove: MenuItem,
         update: MenuItem,
         sound: CheckMenuItem,
+        mouse_shake_calls: CheckMenuItem,
         santa: CheckMenuItem,
         sizes: Vec<(u16, CheckMenuItem)>,
         startup: CheckMenuItem,
@@ -168,6 +170,12 @@ mod native {
         ) -> Result<Self> {
             let text = language.strings();
             let sound = CheckMenuItem::new(text.sound, true, settings.sound, None);
+            let mouse_shake_calls = CheckMenuItem::new(
+                text.mouse_shake_calls,
+                true,
+                settings.mouse_shake_calls,
+                None,
+            );
             let santa = CheckMenuItem::new(text.santa, true, true, None);
             let startup = CheckMenuItem::new(text.start_on_login, true, start_on_login, None);
             let size = Submenu::new(text.size, true);
@@ -178,7 +186,7 @@ mod native {
                 sizes.push((percent, item));
             }
             let preferences = Submenu::new(text.settings, true);
-            preferences.append_items(&[&size, &sound, &startup])?;
+            preferences.append_items(&[&size, &sound, &mouse_shake_calls, &startup])?;
             let remove = MenuItem::new(text.remove, true, None);
             let version = MenuItem::new(format!("{PRODUCT} v{}", update::VERSION), false, None);
             let (update_text, update_enabled) = update_item(language, Status::Checking);
@@ -203,6 +211,7 @@ mod native {
             let update_id = update.id().clone();
             let login = startup.id().clone();
             let santa_toggle = santa.id().clone();
+            let mouse_shake_toggle = mouse_shake_calls.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
@@ -212,6 +221,8 @@ mod native {
                     Command::Update
                 } else if event.id == toggle {
                     Command::ToggleSound
+                } else if event.id == mouse_shake_toggle {
+                    Command::ToggleMouseShake
                 } else if event.id == santa_toggle {
                     Command::ToggleSanta
                 } else if event.id == login {
@@ -250,6 +261,7 @@ mod native {
                 remove,
                 update,
                 sound,
+                mouse_shake_calls,
                 santa,
                 sizes,
                 startup,
@@ -281,11 +293,13 @@ mod native {
             self.update.set_text(text);
             self.update.set_enabled(enabled);
             self.sound.set_checked(settings.sound);
+            self.mouse_shake_calls
+                .set_checked(settings.mouse_shake_calls);
             let items = self.preferences.items();
             let visible = items.iter().any(|item| item.id() == self.santa.id());
             if santa.is_some() != visible {
                 let result = if santa.is_some() {
-                    self.preferences.insert(&self.santa, 2)
+                    self.preferences.insert(&self.santa, 3)
                 } else {
                     self.preferences.remove(&self.santa)
                 };
@@ -379,6 +393,13 @@ mod native {
                 }
                 .into(),
                 CheckmarkItem {
+                    label: text.mouse_shake_calls.into(),
+                    checked: self.settings.mouse_shake_calls,
+                    activate: Box::new(|item: &mut Self| item.send(Command::ToggleMouseShake)),
+                    ..Default::default()
+                }
+                .into(),
+                CheckmarkItem {
                     label: text.start_on_login.into(),
                     checked: self.start_on_login,
                     activate: Box::new(|item: &mut Self| item.send(Command::ToggleStartup)),
@@ -388,7 +409,7 @@ mod native {
             ];
             if let Some(enabled) = self.santa {
                 preferences.insert(
-                    2,
+                    3,
                     CheckmarkItem {
                         label: text.santa.into(),
                         checked: enabled,
@@ -480,6 +501,11 @@ mod native {
         ));
         menu.extend([
             item("sound", text.sound, i32::from(settings.sound)),
+            item(
+                "mouse-shake",
+                text.mouse_shake_calls,
+                i32::from(settings.mouse_shake_calls),
+            ),
             item("startup", text.start_on_login, i32::from(start_on_login)),
         ]);
         if let Some(enabled) = santa {
@@ -599,6 +625,7 @@ mod native {
             assert_eq!(one[0].1, format!("{PRODUCT} v{}", update::VERSION));
             assert_eq!(state(&one, "version"), Some(-2));
             assert_eq!(state(&one, "startup"), Some(0));
+            assert_eq!(state(&one, "mouse-shake"), Some(1));
             assert_eq!(state(&one, "remove"), None);
             // Launching the app again is the only way to add one more.
             assert_eq!(state(&one, "add"), None);

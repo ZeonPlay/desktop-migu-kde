@@ -71,6 +71,8 @@ struct MonitorInfo {
     monitor: Rect,
     work: Rect,
     flags: u32,
+    // MONITORINFOEXW includes the GDI display name after MONITORINFO.
+    name: [u16; 32],
 }
 
 const SM_SWAPBUTTON: i32 = 23;
@@ -153,16 +155,18 @@ unsafe extern "system" {
     ) -> i32;
 }
 
-pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+fn monitor_info(monitor: &MonitorHandle) -> Option<MonitorInfo> {
     let mut info = MonitorInfo {
         size: size_of::<MonitorInfo>() as u32,
         ..Default::default()
     };
     // `hmonitor` is the native HMONITOR exposed by winit. The work rectangle
     // keeps the doll out of taskbars and other reserved desktop space.
-    if unsafe { GetMonitorInfoW(monitor.hmonitor() as *mut _, &mut info) } == 0 {
-        return None;
-    }
+    (unsafe { GetMonitorInfoW(monitor.hmonitor() as *mut _, &mut info) } != 0).then_some(info)
+}
+
+pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
+    let info = monitor_info(monitor)?;
     let width = u32::try_from(info.work.right - info.work.left).ok()?;
     let height = u32::try_from(info.work.bottom - info.work.top).ok()?;
     (width > 0 && height > 0).then_some(WorkArea {
@@ -175,9 +179,9 @@ pub(super) fn work_area(monitor: &MonitorHandle) -> Option<WorkArea> {
 }
 
 pub(super) fn display_id(monitor: &MonitorHandle) -> Option<String> {
-    // winit panics when asked for the name of a disconnected monitor.
-    work_area(monitor)?;
-    monitor.name()
+    let name = monitor_info(monitor)?.name;
+    let end = name.iter().position(|&unit| unit == 0)?;
+    (end > 0).then(|| String::from_utf16_lossy(&name[..end]))
 }
 
 pub(super) fn cursor(_: &State, area: &WorkArea) -> Option<Vec2> {
@@ -431,32 +435,81 @@ pub(super) fn instance() -> wgpu::Instance {
     wgpu::Instance::new(&descriptor)
 }
 
-/// The transparent swapchain can present on a GPU with no attached display.
-/// On hybrid PCs that sends every frame across adapters. Prefer the GPU wired
-/// to the starting monitor, including a laptop's integrated panel.
+// D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME. The driver returns an adapter
+// handle, its locally unique ID and the display source on that adapter.
+#[repr(C)]
+#[derive(Default)]
+struct OpenDisplay {
+    name: [u16; 32],
+    handle: u32,
+    low: u32,
+    high: i32,
+    source: u32,
+}
+
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    fn D3DKMTOpenAdapterFromGdiDisplayName(display: *mut OpenDisplay) -> i32;
+    fn D3DKMTCloseAdapter(handle: *const u32) -> i32;
+}
+
+fn owner(monitor: &MonitorHandle) -> Option<(u32, i32)> {
+    let mut display = OpenDisplay {
+        name: monitor_info(monitor)?.name,
+        ..Default::default()
+    };
+    // SAFETY: GetMonitorInfoW supplies the GDI device name. The close
+    // descriptor contains just the handle returned by a successful open.
+    if unsafe { D3DKMTOpenAdapterFromGdiDisplayName(&mut display) } < 0 {
+        return None;
+    }
+    unsafe { D3DKMTCloseAdapter(&display.handle) };
+    Some((display.low, display.high))
+}
+
+pub struct DisplayGpu {
+    monitor: isize,
+    owner: Option<(u32, i32)>,
+}
+
+impl DisplayGpu {
+    pub fn for_desktop(desktop: &super::Desktop) -> Option<Self> {
+        let monitor = &desktop.screens.first()?.0;
+        Some(Self {
+            monitor: monitor.hmonitor(),
+            owner: owner(monitor),
+        })
+    }
+
+    pub fn matches(&self, adapter: &wgpu::Adapter) -> bool {
+        // SAFETY: only inspect the adapter while the HAL guard keeps it alive.
+        let Some(dx12) = (unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }) else {
+            return false;
+        };
+        let raw = dx12.raw_adapter();
+        let luid = unsafe { raw.GetDesc1() }
+            .ok()
+            .map(|desc| (desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart));
+        let outputs = (0..)
+            .map_while(|i| unsafe { raw.EnumOutputs(i).ok() })
+            .filter_map(|output| unsafe { output.GetDesc().ok() })
+            .map(|desc| (desc.Monitor.0 as isize, desc.AttachedToDesktop.as_bool()));
+        super::owns_monitor(self.owner, luid, self.monitor, outputs)
+    }
+}
+
+/// Keep the transparent swapchain on the GPU driving this monitor, including
+/// integrated laptop panels. A headless GPU incurs a cross-adapter copy.
 pub async fn display_adapter(
     instance: &wgpu::Instance,
     surface: &wgpu::Surface<'_>,
-    desktop: Option<&super::Desktop>,
+    display: Option<&DisplayGpu>,
 ) -> anyhow::Result<wgpu::Adapter> {
-    let local = desktop.and_then(|desktop| {
-        let monitor = desktop.screens.first()?.0.hmonitor();
+    let local = display.and_then(|display| {
         instance
             .enumerate_adapters(wgpu::Backends::DX12)
             .into_iter()
-            .filter(|adapter| adapter.is_surface_supported(surface))
-            .find(|adapter| {
-                // SAFETY: only read output descriptors while the HAL guard
-                // owns a reference to the adapter. No native handles escape.
-                let Some(dx12) = (unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }) else {
-                    return false;
-                };
-                let outputs = (0..)
-                    .map_while(|i| unsafe { dx12.raw_adapter().EnumOutputs(i).ok() })
-                    .filter_map(|output| unsafe { output.GetDesc().ok() })
-                    .map(|desc| (desc.Monitor.0 as isize, desc.AttachedToDesktop.as_bool()));
-                super::drives_display(monitor, outputs)
-            })
+            .find(|adapter| adapter.is_surface_supported(surface) && display.matches(adapter))
     });
     let matched = local.is_some();
     let adapter = match local {

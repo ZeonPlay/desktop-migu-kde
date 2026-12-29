@@ -239,6 +239,7 @@ impl Shell {
             for message in chosen {
                 let command = match message.body().deserialize::<&str>() {
                     Ok("sound") => Command::ToggleSound,
+                    Ok("mouse-shake") => Command::ToggleMouseShake,
                     Ok("santa") => Command::ToggleSanta,
                     Ok("startup") => Command::ToggleStartup,
                     Ok("update") => Command::Update,

@@ -487,10 +487,7 @@ impl Layer {
                 .position(|o| o.name.as_deref() == Some(preferred.name.as_str()))
         });
         let (output_name, output_origin, scale) = match (&preferred, chosen) {
-            (Some(preferred), Some(_)) => {
-                (preferred.name.clone(), preferred.origin, preferred.scale)
-            }
-            (Some(preferred), None) => (preferred.name.clone(), preferred.origin, preferred.scale),
+            (Some(preferred), _) => (preferred.name.clone(), preferred.origin, preferred.scale),
             (None, Some(index)) => {
                 let output = &state.outputs[index];
                 (
@@ -959,17 +956,14 @@ impl Layer {
     }
 
     pub fn cursor(&self) -> Option<Vec2> {
-        if let Some(cursor) = self.global_cursor {
-            return Some(cursor);
+        let local = self
+            .pointer_pos
+            .filter(|_| self.pointer_inside || self.pointer_down);
+        // KWin's global sample arrives over D-Bus, behind local grab events.
+        if self.compositor_ipc.is_kwin() && local.is_some() {
+            return local;
         }
-        if let Some(cursor) = self.override_cursor {
-            return Some(cursor);
-        }
-        if self.pointer_inside || self.pointer_down {
-            self.pointer_pos
-        } else {
-            None
-        }
+        self.global_cursor.or(self.override_cursor).or(local)
     }
 
     pub fn button(&self) -> bool {

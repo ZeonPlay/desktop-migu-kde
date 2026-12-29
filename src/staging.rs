@@ -10,11 +10,13 @@ use std::f32::consts::TAU;
 pub struct Direction {
     head: f32,
     chest: f32,
+    head_turn: Quat,
+    chest_turn: Quat,
     arms: f32,
     tails: f32,
     feet: f32,
     pivot: f32,
-    yaw: f32,
+    yaw_sin: f32,
 }
 fn profile(angle: f32, keys: [f32; 5]) -> f32 {
     let k = angle.abs() * 4. / std::f32::consts::PI;
@@ -48,18 +50,23 @@ impl Direction {
         let k = (0.24 + 0.76 * rest) * Vec3::new(view.x, 0., view.z).length();
         let spread = profile(yaw, [0.018, 0.021, 0.061, 0.034, 0.052]);
         let travel = if b.act.travels() { 1. } else { 0. };
+        let head_angle =
+            -hy.signum() * profile(hy, [0., 0.093, 0.31, 0.042, 0.]) * k * head_amt * conceal;
+        let chest_angle = -yaw.signum()
+            * profile(yaw, [0., 0.041, 0.116, 0.044, 0.])
+            * k
+            * conceal
+            * (1. - a.reach);
         Self {
-            head: -hy.signum() * profile(hy, [0., 0.093, 0.31, 0.042, 0.]) * k * head_amt * conceal,
-            chest: -yaw.signum()
-                * profile(yaw, [0., 0.041, 0.116, 0.044, 0.])
-                * k
-                * conceal
-                * (1. - a.reach),
+            head: head_angle,
+            chest: chest_angle,
+            head_turn: y(head_angle),
+            chest_turn: y(chest_angle),
             arms: (0.027 + 0.14 * hands) * (1. - a.reach) * rest,
             tails: spread * (1. + hands * 0.4),
             feet: feet * travel * 0.046,
             pivot: head.w_axis.y,
-            yaw,
+            yaw_sin: yaw.sin(),
         }
     }
     pub fn apply(&self, p: Vec3) -> Vec3 {
@@ -68,11 +75,21 @@ impl Direction {
         let h = p.y - self.pivot;
         let head = ease(h, -0.048, 0.185);
         let chest = ease(h / BODY_SCALE, -0.48, -0.22);
-        let angle = self.chest * chest * (1. - head) + self.head * head;
-        let mut v = y(angle) * p;
-        let ends = ease(p.x.abs(), 0.32, 0.65);
-        v.x += p.x.signum() * self.tails * ends * (1. - ease(h, 0.12, 0.66));
-        v.z += p.x * self.arms * chest * (1. - head) * self.yaw.sin();
+        // Only vertices in the two transition bands need their own rotation.
+        let mut v = if head == 1. {
+            self.head_turn * p
+        } else if chest == 0. {
+            p
+        } else if chest == 1. && head == 0. {
+            self.chest_turn * p
+        } else {
+            y(self.chest * chest * (1. - head) + self.head * head) * p
+        };
+        if p.x.abs() > 0.32 && h < 0.66 {
+            let ends = ease(p.x.abs(), 0.32, 0.65);
+            v.x += p.x.signum() * self.tails * ends * (1. - ease(h, 0.12, 0.66));
+        }
+        v.z += p.x * self.arms * chest * (1. - head) * self.yaw_sin;
         v
     }
     pub fn stage_mesh(&self, r: &Rig, points: &mut [Vec3]) {
@@ -93,7 +110,9 @@ impl Direction {
                 // seated. Only the waistband follows the chest correction.
                 for j in part.vertices.clone() {
                     let follow = ease(r.skin[j].bind.y, 0.46, 0.57);
-                    points[j] = points[j].lerp(self.apply(points[j]), follow);
+                    if follow > 0. {
+                        points[j] = points[j].lerp(self.apply(points[j]), follow);
+                    }
                 }
             } else {
                 for pt in &mut points[part.vertices.clone()] {

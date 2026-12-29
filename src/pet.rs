@@ -60,6 +60,13 @@ impl Pet {
             && self.brain.dent.is_none()
     }
 
+    pub fn set_mouse_shake_calls(&mut self, enabled: bool) {
+        self.pointer.set_mouse_shake_calls(enabled);
+        if !enabled {
+            self.brain.cancel_chase();
+        }
+    }
+
     pub fn change_outfit(&mut self, r: &Rig) {
         debug_assert!(self.can_change_outfit());
         self.contacts = Contacts::new(r);

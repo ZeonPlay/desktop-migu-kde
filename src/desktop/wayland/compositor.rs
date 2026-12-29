@@ -137,6 +137,10 @@ impl Compositor {
         !matches!(self, Self::Other)
     }
 
+    pub fn is_kwin(&self) -> bool {
+        matches!(self, Self::Kwin(_))
+    }
+
     pub fn supplies_cursor(&self) -> bool {
         matches!(
             self,

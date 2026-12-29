@@ -11,6 +11,77 @@ fn face(p: &Pet) -> Vec2 {
 }
 
 #[test]
+fn mouse_shake_calls_stay_off_after_pointer_loss_and_can_be_reenabled() {
+    let mut p = pet();
+    let goal = Vec2::new(1.48, 1.52);
+    p.set_mouse_shake_calls(false);
+    p.cancel();
+    for (i, x) in [0., 0.25, -0.25, 0.25, -0.25, 0.25, 0.]
+        .into_iter()
+        .enumerate()
+    {
+        p.moved(rig(), goal + Vec2::X * x, i as f32 * 0.11);
+        assert!(!p.brain.chase_active);
+    }
+    assert_eq!(p.brain.pointer, Some(goal));
+    p.set_mouse_shake_calls(true);
+    wave(&mut p, goal);
+}
+
+#[test]
+fn disabling_mouse_shake_calls_discards_partial_remote_strokes() {
+    let mut p = pet();
+    let target = Vec2::new(p.brain.edge(), 1.48);
+    let mut t = 1.;
+    for direction in [1., -1., 1., -1., 1.] {
+        p.moved_remote(rig(), target, Vec2::X * direction * 100., t);
+        t += 0.1;
+    }
+    assert!(!p.brain.chase_active);
+
+    p.set_mouse_shake_calls(false);
+    p.set_mouse_shake_calls(true);
+    // A single new reversal must not complete a gesture started before disabling.
+    p.moved_remote(rig(), target, -Vec2::X * 100., t);
+    assert!(!p.brain.chase_active);
+
+    for enabled in [false, true] {
+        p.set_mouse_shake_calls(enabled);
+        for direction in [1., -1., 1., -1., 1., -1.] {
+            t += 0.1;
+            p.moved_remote(rig(), target, Vec2::X * direction * 100., t);
+        }
+        assert_eq!(p.brain.chase_active, enabled);
+    }
+}
+
+#[test]
+fn disabling_mouse_shake_calls_stops_an_active_chase_without_releasing_a_grip() {
+    let r = rig();
+    let mut p = pet();
+    wave(&mut p, Vec2::new(1.48, 1.52));
+    for _ in 0..40 {
+        if p.brain.act == Chase {
+            break;
+        }
+        p.step(r);
+    }
+    assert_eq!(p.brain.act, Chase);
+    p.set_mouse_shake_calls(false);
+    steps(&mut p, 5);
+    assert!(!p.brain.chase_active);
+    assert!(!matches!(p.brain.act, Notice | Chase));
+
+    let mut p = pet();
+    let grip = grab_tie(&mut p);
+    p.moved(r, grip + Vec2::Y * 0.7, 0.2);
+    steps(&mut p, 10);
+    assert_eq!(p.brain.act, Hold);
+    p.set_mouse_shake_calls(false);
+    assert_eq!(p.brain.act, Hold);
+}
+
+#[test]
 fn a_moving_window_carries_the_current_drawing_without_a_jump_at_the_next() {
     let r = rig();
     let mut p = pet();
@@ -277,4 +348,44 @@ fn a_spin_turns_the_displayed_pose_between_drawings() {
         assert_eq!(turns, rate / 2, "{mode:?} at {rate} Hz, peak jump {peak}°");
         assert!(peak < 1200. / rate as f32, "{mode:?}: {peak}°");
     }
+}
+
+#[test]
+fn redraws_accumulate_subpixel_motion_and_keep_fast_drags_responsive() {
+    let mut p = pet();
+    let scale = 160.;
+    let last = p.drawing.placement();
+    let (lo, hi) = p.drawing.pose_bounds();
+    let center = (lo + hi) * 0.5;
+    p.drawing.turn(0.00001, center);
+    assert!(!p.drawing.moved_since(last, scale), "imperceptible wobble");
+    p.drawing.turn(0.01, center);
+    assert!(p.drawing.moved_since(last, scale), "spin in place");
+    p.drawing.turn(0., center);
+    for step in 1..=3 {
+        p.ride(Vec2::X * 0.1 / scale);
+        assert_eq!(p.drawing.moved_since(last, scale), step == 3);
+    }
+
+    let r = rig();
+    let from = grab_tie(&mut p) + Vec2::Y * 0.7;
+    p.moved(r, from, 0.2);
+    steps(&mut p, 10);
+    let mut shown = p.drawing.placement();
+    let mut redraws = 0;
+    let initial_frame = p.frame;
+    for i in 1..=120 {
+        let t = i as f32 / 120.;
+        let q = from + Vec2::X * (t * 1.5 - 0.75);
+        p.moved(r, q, 0.7 + t);
+        let previous = p.frame;
+        p.advance(r, 1. / 120., 0.7 + t);
+        p.stick();
+        if previous != p.frame || p.drawing.moved_since(shown, scale) {
+            shown = p.drawing.placement();
+            redraws += 1;
+        }
+    }
+    assert_eq!(p.frame - initial_frame, 20);
+    assert_eq!(redraws, 120);
 }

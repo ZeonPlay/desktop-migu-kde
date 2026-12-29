@@ -126,13 +126,20 @@ function describe(window) {
 }
 
 function snapshot() {
-    const active = workspace.activeScreen;
+    // activeScreen follows KWin's focus policy, which may be the primary
+    // output even while the pointer is on another display. The layer surface
+    // can only be placed once, so select the output under the pointer when
+    // this snapshot is first received.
+    const underCursor = typeof workspace.screenAt === "function"
+        ? workspace.screenAt(workspace.cursorPos)
+        : null;
+    const active = underCursor || workspace.activeScreen;
     const outputs = workspace.screens.map((screen) => ({
         name: screen.name,
         active: Boolean(active) && screen.name === active.name,
         scale: screen.devicePixelRatio,
-        screen: rect(screen.geometry),
         area: rect(workspace.clientArea(KWin.MaximizeArea, screen, workspace.currentDesktop)),
+        bounds: rect(workspace.clientArea(KWin.FullScreenArea, screen, workspace.currentDesktop)),
     }));
     const windows = [];
     const stack = workspace.stackingOrder;

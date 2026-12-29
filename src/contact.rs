@@ -1,7 +1,7 @@
 //! Refit triangle trees on the final mesh. Excludes sewn seams (for example
 //! the neck and the vest) which are intentionally embedded in each other.
 use crate::rig::*;
-use glam::Vec3;
+use glam::{Vec3, Vec3A};
 use std::ops::Range;
 
 // The sleeve presses the skirt against the leg. Use a curved contact patch
@@ -87,25 +87,27 @@ pub fn dress(r: &Rig, p: &mut [Vec3], seated: f32) {
 
 #[derive(Clone, Copy)]
 struct Bounds {
-    lo: Vec3,
-    hi: Vec3,
+    lo: Vec3A,
+    hi: Vec3A,
 }
 impl Bounds {
     fn empty() -> Self {
         Self {
-            lo: Vec3::splat(f32::MAX),
-            hi: Vec3::splat(f32::MIN),
+            lo: Vec3A::splat(f32::MAX),
+            hi: Vec3A::splat(f32::MIN),
         }
     }
     fn around([a, b, c]: [Vec3; 3]) -> Self {
         // Rounding must never hide a touch that the exact test would find.
-        let slack = Vec3::splat(1e-5);
+        let [a, b, c] = [a, b, c].map(Vec3A::from);
+        let slack = Vec3A::splat(1e-5);
         Self {
             lo: a.min(b).min(c) - slack,
             hi: a.max(b).max(c) + slack,
         }
     }
     fn point(&mut self, p: Vec3) {
+        let p = Vec3A::from(p);
         self.lo = self.lo.min(p);
         self.hi = self.hi.max(p);
     }
@@ -116,7 +118,7 @@ impl Bounds {
         }
     }
     fn overlaps(self, other: Self) -> bool {
-        self.lo.cmple(other.hi).all() && other.lo.cmple(self.hi).all()
+        (self.lo.cmple(other.hi) & other.lo.cmple(self.hi)).all()
     }
 }
 struct Branch {
@@ -373,6 +375,22 @@ pub fn cuffs(r: &Rig, p: &mut [Vec3], center: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boxes_include_touching_faces_on_every_axis() {
+        let mut a = Bounds::empty();
+        a.point(Vec3::ZERO);
+        a.point(Vec3::ONE);
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for (gap, touching) in [(0., true), (f32::EPSILON, false)] {
+                let mut b = Bounds::empty();
+                b.point(axis * (1. + gap));
+                b.point(axis + Vec3::ONE);
+                assert_eq!(a.overlaps(b), touching);
+                assert_eq!(b.overlaps(a), touching);
+            }
+        }
+    }
 
     #[test]
     fn boxes_never_hide_a_crossing() {

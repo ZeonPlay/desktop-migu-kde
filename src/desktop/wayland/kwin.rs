@@ -308,7 +308,7 @@ fn parse_output(value: &Value, name: Option<&str>) -> Option<Output> {
 fn parse_crossing(value: &Value, from: &str, point: Vec2) -> Option<Output> {
     let outputs = value.get("outputs")?.as_array()?;
     let covers = |output: &&Value| {
-        parse_rect(output, "screen").is_some_and(|screen| {
+        parse_rect(output, "bounds").is_some_and(|screen| {
             point.x >= screen.left
                 && point.x < screen.right
                 && point.y >= screen.top
@@ -327,7 +327,7 @@ fn parse_crossing(value: &Value, from: &str, point: Vec2) -> Option<Output> {
 fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Output)> {
     let outputs = value.get("outputs")?.as_array()?;
     let current = outputs.iter().find(|o| string(o, "name") == Some(from))?;
-    let here = parse_rect(current, "screen")?;
+    let here = parse_rect(current, "bounds")?;
     let side = if point.x >= here.right {
         1.
     } else if point.x < here.left {
@@ -339,7 +339,7 @@ fn parse_neighbour(value: &Value, from: &str, point: Vec2) -> Option<(f32, Outpu
     let (_, name) = outputs
         .iter()
         .filter_map(|output| {
-            let there = parse_rect(output, "screen")?;
+            let there = parse_rect(output, "bounds")?;
             let gap = if side > 0. {
                 there.left - here.right
             } else {
@@ -415,10 +415,10 @@ mod tests {
     fn desk() -> Value {
         json!({
             "outputs": [
-                { "name": "DP-1", "active": false, "scale": 1, "area": [1366, 0, 1920, 1080],
-                  "screen": [1366, 0, 1920, 1080] },
-                { "name": "eDP-1", "active": true, "scale": 1.5, "area": [0, 30, 1366, 694],
-                  "screen": [0, 0, 1366, 768] },
+                { "name": "DP-1", "active": false, "scale": 1,
+                  "area": [1366, 0, 1920, 1080], "bounds": [1366, 0, 1920, 1080] },
+                { "name": "eDP-1", "active": true, "scale": 1.5,
+                  "area": [0, 30, 1366, 694], "bounds": [0, 0, 1366, 768] },
             ],
             "windows": [
                 { "id": "{00000000-0000-0001-0000-000000000000}", "kind": "overlay",
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn kwin_neighbours_are_beside_her_on_the_way_to_the_cursor() {
-        let screen = |name, rect: [i32; 4]| json!({ "name": name, "area": rect, "screen": rect });
+        let screen = |name, rect: [i32; 4]| json!({ "name": name, "area": rect, "bounds": rect });
         let desk = json!({ "outputs": [
             screen("left", [0, 0, 800, 600]),
             screen("middle", [800, 0, 800, 600]),

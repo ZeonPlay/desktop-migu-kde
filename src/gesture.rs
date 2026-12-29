@@ -123,6 +123,7 @@ impl RelativeSwing {
 
 #[derive(Default)]
 pub struct Gesture {
+    calls_disabled: bool,
     relative: RelativeSwing,
     down: Option<Contact>,
     last: Option<(Vec2, f32)>,
@@ -141,12 +142,29 @@ fn crown(hit: Hit) -> bool {
     hair(hit.part) || hit.part == FACE
 }
 impl Gesture {
+    pub fn mouse_shake_calls(&self) -> bool {
+        !self.calls_disabled
+    }
+
+    pub fn set_mouse_shake_calls(&mut self, enabled: bool) {
+        if self.mouse_shake_calls() != enabled {
+            self.calls_disabled = !enabled;
+            // Do not let a partial shake before a settings change count after it.
+            self.relative = RelativeSwing::default();
+            self.swing = Swing::default();
+            self.last_call = 0.;
+        }
+    }
+
     pub fn is_down(&self) -> bool {
         self.down.is_some()
     }
 
     pub fn cancel(&mut self, b: &mut Brain) {
-        *self = Self::default();
+        *self = Self {
+            calls_disabled: self.calls_disabled,
+            ..Default::default()
+        };
         b.lost_pointer();
     }
     pub fn relocate(&mut self, by: Vec2) {
@@ -239,7 +257,10 @@ impl Gesture {
     pub fn moved_remote(&mut self, p: Vec2, delta: Vec2, t: f32, b: &mut Brain) {
         self.track(p, t, b);
         self.swing = Swing::default();
-        if self.down.is_some() || matches!(b.act, Action::Hang | Action::Hold | Action::Drop) {
+        if !self.mouse_shake_calls()
+            || self.down.is_some()
+            || matches!(b.act, Action::Hang | Action::Hold | Action::Drop)
+        {
             return;
         }
         if (self.last_call == 0. || t - self.last_call > 1.2) && self.relative.push(delta, t) {
@@ -375,7 +396,9 @@ impl Gesture {
                     }
                 }
             }
-        } else if (self.last_call == 0. || t - self.last_call > 1.2) && self.swing.push(p, t, None)
+        } else if self.mouse_shake_calls()
+            && (self.last_call == 0. || t - self.last_call > 1.2)
+            && self.swing.push(p, t, None)
         {
             b.respond(Intent::Call);
             self.last_call = t;

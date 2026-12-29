@@ -39,6 +39,7 @@ To publish a release, raise the number in `src/update/mod.rs`, run the KDE build
 | Invite a friend | Launch the app again for each extra Migu. When two rest near each other on the same screen, they sometimes wave to each other. |
 | Send one home | **Send One Home** appears in the tray when you have at least two. The last one to arrive goes home first. **Quit Migu** sends everyone home. |
 | Give her a swing | Shake the cursor to call her, then move it gently from side to side once she grabs on. Click to let her drop. |
+| Turn off shake to call | Turn off **Settings → Shake mouse to call**. This applies to all Migus and stays off when you reopen the app. |
 | Move to another monitor | Pick her up and drag her across. She can also cross screens while hanging from your cursor. On KDE Plasma, shake the cursor on the next monitor and she runs over. |
 | Sit on a window | Let go when her feet are just above the top edge. She moves with the window. |
 | Change her size | Choose 50%, 100%, 150% or 200% under **Settings → Size** in the menu bar or tray. |

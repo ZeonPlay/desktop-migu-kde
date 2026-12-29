@@ -122,6 +122,19 @@ impl Player {
 }
 
 #[test]
+fn tutorial_can_finish_with_mouse_shake_calls_disabled() {
+    let mut p = Player::new(5);
+    p.pet.set_mouse_shake_calls(false);
+    p.wait(1.5);
+    assert_eq!(p.lesson.step, Step::Pat);
+    p.pat();
+    assert_eq!(p.lesson.step, Step::Lift);
+    p.wait(1.5);
+    p.lift();
+    assert!(p.finished && p.pet.brain.act == Action::Hold);
+}
+
+#[test]
 fn ordinary_hands_finish_every_step_in_order() {
     for seed in 1..=8 {
         let mut p = Player::new(seed);
